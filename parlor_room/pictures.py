@@ -23,6 +23,7 @@ import time
 from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
+from typing import NamedTuple
 from weakref import WeakKeyDictionary
 
 from .onboard.paths import NAME, own_folder  # noqa: F401
@@ -44,6 +45,9 @@ DATABASE_NAME = "pictures.sqlite"
 UPLOAD_LIMIT, UPLOAD_WINDOW = 20, 600
 TOTAL_BYTES = 1024 * MIB
 SAME_FILE_SECONDS = 600  # between a submission and its entry, when only the file and the step are equal
+# The life of a picture of the page that no submission took, measured from the moment of its upload. An hour is the
+# window of the count in `check_limits`; this is how long the picture itself stays.
+WAITING_LIFE = 25 * 3600
 
 
 class Pictures:
@@ -57,6 +61,11 @@ class Pictures:
     most = MAX_PICTURES  # of one submission
     noun = "picture"  # in the words of a refusal
     repeatable = ("unsure",)  # the states of a submission that a person may send once more
+    # The policy of this store, which `files.Files` does not share: it inherits both `expire` and `make_room` and
+    # sets its own. `waiting_seconds` is the life of a picture that no submission took, and `keep_waiting` says that
+    # `make_room` keeps such a picture until `expire` takes it, also past the first day.
+    waiting_seconds = WAITING_LIFE
+    keep_waiting = True
 
     def __init__(self, folder, clock=time.time):
         self.database = ListDatabase(SimpleNamespace(id="", database=str(Path(folder) / self.database_name)))
@@ -139,7 +148,7 @@ class Pictures:
         """The pictures that waited too long go whole; of one that is 30 days old the row stays."""
         for row in work.execute("SELECT id, type FROM pictures WHERE origin = 'person' AND submission IS NULL"
                                 " AND message_id IS NULL AND removed_at IS NULL AND created_at <= ?",
-                                (work.now - WAITING_SECONDS,)).fetchall():
+                                (work.now - self.waiting_seconds,)).fetchall():
             work.execute("DELETE FROM pictures WHERE id = ?", (row["id"],))
             work.gone.append(self.file_name(row))
         self.remove(work, work.execute("SELECT id, type FROM pictures WHERE removed_at IS NULL AND created_at <= ?",
@@ -151,13 +160,18 @@ class Pictures:
             work.gone.append(self.file_name(row))
 
     def make_room(self, work, size):
-        """Remove the oldest pictures of messages until `size` more bytes fit. One of the last day stays."""
+        """Remove the oldest pictures of messages until `size` more bytes fit. One of the last day stays, and so does
+        a picture that no submission took, until `expire` takes it. When the protected ones fill the place, the
+        refusal stays."""
         used = work.execute("SELECT COALESCE(SUM(size), 0) FROM pictures WHERE removed_at IS NULL").fetchone()[0]
         over, going = used + size - self.total(), []
-        for row in work.execute("SELECT id, type, size FROM pictures WHERE removed_at IS NULL AND created_at < ?"
-                                " ORDER BY created_at, rowid", (work.now - ROOM_SECONDS,)).fetchall():
+        for row in work.execute("SELECT id, type, size, submission, message_id FROM pictures WHERE removed_at IS NULL"
+                                " AND created_at < ? ORDER BY created_at, rowid",
+                                (work.now - ROOM_SECONDS,)).fetchall():
             if over <= 0:
                 break
+            if self.keep_waiting and row["submission"] is None and row["message_id"] is None:
+                continue
             going.append(row)
             over -= row["size"]
         if over > 0:
@@ -208,8 +222,14 @@ class Pictures:
             if count >= limit:
                 raise Refusal(429, "rate_limited", max(1, int(oldest + seconds - work.now) + 1))
 
+    def upload(self, row, now):
+        """The record of an upload, with the seconds that it has left of its life: the clock of this store, and the
+        original creation. A repeat reports the time left on the original row, and grants no renewal."""
+        return {**self.record(row), "expires_in": max(0, int(row["created_at"] + self.waiting_seconds - now))}
+
     def save(self, session, device, client_id, data, declared):
-        """Keep one upload of a page; it waits until a submission takes it. A repeat gets the first record again."""
+        """Keep one upload of a page; it waits until a submission takes it. A repeat gets the first record again, with
+        the time that is left of it."""
         if not is_name(session) or not is_name(device) or not is_id(client_id):
             raise Refusal(422, "invalid_message")
         image, clean = cleaned(data, PAGE_BYTES, declared)
@@ -217,11 +237,12 @@ class Pictures:
             row = work.execute("SELECT * FROM pictures WHERE session = ? AND device = ? AND client_id = ?",
                                (session, device, client_id)).fetchone()
             if row is not None:
-                return self.repeated(row, sha256=hashlib.sha256(clean).hexdigest())
+                self.repeated(row, sha256=hashlib.sha256(clean).hexdigest())
+                return self.upload(row, work.now)
             self.check_limits(work, device)
             self.make_room(work, len(clean))
-            return self.record(self.add(work, clean, image.type, image.width, image.height, session=session,
-                                        origin="person", device=device, client_id=client_id))
+            return self.upload(self.add(work, clean, image.type, image.width, image.height, session=session,
+                                        origin="person", device=device, client_id=client_id), work.now)
 
     def save_shown(self, session, call, receipt, data, caption):
         """Keep a picture that an agent showed, with what `redeem` gave for this session, this call and this receipt. A
@@ -296,7 +317,8 @@ class Pictures:
 
     def reconcile(self, session, evidence):
         """Match a receipt by every bound name and by the text, as it was sent or without the ends around it, including
-        copies made by an explicit second send."""
+        copies made by an explicit second send. The evidence comes from a record that shows the pictures, and a record
+        may name them in the text of its message instead of carrying them."""
         if not evidence or not self.exists():
             return
         with self.transaction() as work:
@@ -495,6 +517,38 @@ class Pictures:
             return state
 
 
+# What a transcript of Claude Code says of the pictures of a message: the evidence that `Pictures.reconcile` reads.
+
+
+class HiddenPaths(NamedTuple):
+    prompt: str
+    names: list
+
+
+class PicturePrompt(NamedTuple):
+    prompt: str | None
+    names: list | None
+    message: str
+    hashed: str
+    count: int
+    recorded: float | None
+
+
+def proofs(records):
+    """The hidden path record can be on either side of its visible prompt."""
+    hidden = {}
+    for record in records:
+        if isinstance(record, HiddenPaths):
+            hidden.setdefault(record.prompt, []).extend(record.names)
+    result = {}
+    for record in records:
+        if isinstance(record, PicturePrompt):
+            paths = hidden.get(record.prompt, []) if record.names is None else record.names
+            if paths and len(paths) == record.count and record.recorded is not None:
+                result[record.message] = {"names": paths, "hash": record.hashed, "time": record.recorded}
+    return result
+
+
 def without_notices(events, users, prompts, attached):
     """The events without the line "Image not shown" of each message in `prompts` that has its pictures."""
     return [event for event in events
@@ -502,7 +556,7 @@ def without_notices(events, users, prompts, attached):
                     and ("person", message) in attached)]
 
 
-_lists, _lists_guard =WeakKeyDictionary(), threading.Lock()
+_lists, _lists_guard = WeakKeyDictionary(), threading.Lock()
 
 
 def of(access):

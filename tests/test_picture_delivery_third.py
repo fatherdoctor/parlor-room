@@ -8,13 +8,12 @@ import threading
 import time
 import unittest
 from datetime import datetime, timezone
-from pathlib import Path
 from unittest.mock import patch
 
 import test_claude_terminal as terminal
 from picture_delivery_rig import PNG, DeliveryRig, batch, value
-from test_picture_delivery import Box, SIGNS, prompt
-from parlor_room import pictures
+from test_picture_delivery import Box, prompt
+from parlor_room import files, pictures
 from parlor_room.sessions import Session
 from parlor_room.terminal_readiness import cells, picture_box, shows
 from parlor_room.transcript import picture_prompt
@@ -157,13 +156,29 @@ class MovingBox(MovingPane, Box):
 class BoxAndReceiptDelivery(DeliveryRig):
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_a_pane_that_moves(self):
-        def build():
-            gate, _ = self.gate()
-            box = MovingBox(gate)
-            gate.call = box.call
-            return gate, box
-
-        check_moving_panes(self, build, ["[Image #1]Moss"])
+        always = 10 ** 6
+        for name, event, nth, calm, looks, foreign, keys, state, reason, waits in (
+                ("after the paste", "paste-buffer", 1, 0, 2, "", "text enter", "delivered", "", False),
+                ("never still after the paste", "paste-buffer", 1, 0, always, "", "text", "unsent", "attached", True),
+                ("a text that is not ours", "paste-buffer", 1, 0, 2, " Kite", "text", "unsent", "attached", False),
+                ("before the paste", "load-buffer", 1, 0, 1, "", "", "unsent", "", False),
+                ("before Enter", "paste-buffer", 1, 1, 1, "", "text clear", "unsent", "", False),
+                ("before Enter, input off", "select-pane -d", 1, 0, 1, "", "text clear", "unsent", "", False)):
+            with self.subTest(name), contextlib.ExitStack() as stack:
+                gate, _ = self.gate()
+                box = MovingBox(gate)
+                gate.call = box.call
+                box.event, box.nth, box.calm, box.looks, box.foreign = event, nth, calm, looks, foreign
+                clock = SleepClock()
+                for module in ("claude_terminal_parts", "claude_terminal", "terminal_gate"):
+                    stack.enter_context(patch(f"parlor_room.{module}.time", clock))
+                records = batch()
+                expected = [files.references("Moss", [str(self.owner / f"{records[0][0]['id']}.png")], "claude")]
+                answer = self.send(gate, records, "Moss")
+                self.assertEqual((box.keys, answer["state"], answer.get("reason") or "", box.entered, box.off),
+                                 (keys.split(), state, reason, expected if state == "delivered" else [], False))
+                self.assertTrue(box.started)
+                self.assertTrue(1.4 < clock.now < 2 if waits else clock.now < 1, clock.now)
 
     def claude(self, endpoint=None, name="rivet"):
         return Session({"id": name, "label": "Rivet", "provider": "claude", "transcript": str(self.transcript),
@@ -182,100 +197,102 @@ class BoxAndReceiptDelivery(DeliveryRig):
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_box(self):
         draft = "Kite\nPebble"
-        sign = "[Image #1]"
         for mode, initial, count, text, keys, state, end in (
-                ("one", "", 1, "Moss", "path text enter", "delivered", ""),
-                ("four", draft, 4, "Moss", "save path path path path text enter", "delivered", draft),
-                ("only", "", 1, "", "path enter", "delivered", ""),
+                ("one", "", 1, "Moss", "text enter", "delivered", ""),
+                ("four", draft, 4, "Moss", "save text enter", "delivered", draft),
+                ("only", "", 1, "", "text enter", "delivered", ""),
                 ("aside", "", 1, "", "", "unsent", ""),
                 ("stuck", draft, 1, "", "save", "unsent", draft),
-                ("delay", "", 1, "", "path enter", "delivered", ""),
-                # A sign that never comes needs the whole time limit: tests/test_late_picture.py, with a clock of its own.
-                ("double", "", 1, "", "path", "unsent", sign + "[Image #2]"),
-                # Claude Code numbers the pictures of its whole session, so a number that this message did not reach
-                # is still the sign of its picture, and the box holds nothing else.
-                ("wrong", "", 1, "", "path enter", "delivered", ""),
-                ("edit", draft, 1, "", "save path", "unsent", sign + "Kite"),
-                ("cancel", draft, 1, "", "save path clear save", "unsent", draft),
-                ("ended", "", 1, "", "path", "unsent", sign),
-                ("off", "", 1, "", "path", "unsent", sign),
-                ("ended after", draft, 1, "", "save path enter", "unsure", draft),
-                ("off after", "", 1, "", "path enter", "unsure", "")):
+                ("delay", "", 1, "", "text enter", "delivered", ""),
+                ("never", draft, 1, "", "save text save", "unsent", draft),
+                ("wrong", "", 1, "", "text enter", "delivered", ""),
+                ("edit", draft, 1, "", "save text", "unsent", None),
+                ("cancel", draft, 1, "", "save text clear save", "unsent", draft),
+                ("ended", "", 1, "", "text", "unsent", None),
+                ("off", "", 1, "", "text", "unsent", None),
+                ("ended after", draft, 1, "", "save text enter", "unsure", draft),
+                ("off after", "", 1, "", "text enter", "unsure", "")):
             with self.subTest(mode):
                 gate, box = self.gate(mode, initial)
                 records = batch(count)
+                paths = [str(self.owner / f"{row['id']}.png") for row, _ in records]
+                body = files.references(text, paths, "claude")
+                expected_end = body + "Kite" if mode == "edit" else body if mode in ("ended", "off") else end
                 answer = self.send(gate, records, text)
-                self.assertEqual((box.keys, answer["state"], box.draft, box.off), (keys.split(), state, end, False))
+                self.assertEqual((box.keys, answer["state"], box.draft, box.off),
+                                 (keys.split(), state, expected_end, False))
                 if "enter" in keys:
-                    shown = SIGNS.get(mode) or "".join(f"[Image #{n + 1}]" for n in range(count))
-                    self.assertEqual(box.entered, [shown + text])
-                self.assertEqual([Path(path).stem for path in box.paths], [r["id"] for r, _ in records[:len(box.paths)]])
+                    shown = "[Pasted text #3]" if mode == "wrong" else body
+                    self.assertEqual(box.entered, [shown])
+                if box.paths:
+                    self.assertEqual(box.paths, [f"{row['id']}.png" for row, _ in records])
                 if mode == "edit":
                     self.assertTrue(answer["aside"])
                     self.assertEqual(box.aside, draft)
-                if mode in ("double", "edit", "off", "ended"):
+                if mode in ("edit", "off", "ended"):
                     self.assertEqual(answer.get("reason", ""), "" if mode == "ended" else "attached")
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_text_after_pictures(self):
-        for mode, count, text, entered in (
-                ("one", 1, "What color?", "[Image #1]What color?"),
-                ("gap", 1, "What color?", "[Image #1] What color?"),
-                ("gap", 2, "Colors? Two words.", "[Image #1] [Image #2] Colors? Two words."),
-                ("gap", 1, "One\nTwo\nThree", "[Image #1] One\nTwo\nThree"),
-                ("folded", 1, "One\nTwo\nThree\nFour\nFive", "[Image #1] [Pasted text #2 +4 lines]"),
-                ("folded", 1, "Moss" * 250, "[Image #1] [Pasted text #2]"),
-                ("folded", 1, "Moss" * 250 + "\nKite", "[Image #1] [Pasted text #2 +1 line]"),
-                ("gap", 1, "What color? ", "[Image #1] What color? ")):
-            with self.subTest(mode=mode, count=count, entered=entered):
+        for mode, count, text, folded in (
+                ("one", 1, "What color?", None),
+                ("one", 2, "Colors? Two words.", None),
+                ("one", 1, "One\nTwo\nThree", None),
+                ("one", 1, "What color? ", None),
+                ("folded", 1, "", "[Pasted text #1]"),
+                ("folded", 2, "", "[Pasted text #1 +2 lines]"),
+                ("folded", 2, "Which shelf?", "[Pasted text #1 +4 lines]"),
+                ("folded", 1, "One\nTwo\nThree\nFour\nFive", "[Pasted text #1 +6 lines]"),
+                ("folded", 1, "Moss" * 250, "[Pasted text #1 +2 lines]"),
+                ("folded", 1, "Moss" * 250 + "\nKite", "[Pasted text #1 +3 lines]")):
+            with self.subTest(mode=mode, count=count, text=text[:20]):
                 gate, box = self.gate(mode)
-                self.assertEqual(self.send(gate, batch(count), text)["state"], "delivered")
-                self.assertEqual(box.entered, [entered])
+                records = batch(count)
+                paths = [str(self.owner / f"{row['id']}.png") for row, _ in records]
+                expected = folded or files.references(text, paths, "claude")
+                self.assertEqual(self.send(gate, records, text)["state"], "delivered")
+                self.assertEqual(box.entered, [expected])
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_failed_text_after_pictures(self):
         for mode, initial, text, clears, end, reason in (
                 ("white space", "", "One two", 1, "", ""),
                 ("white space", "Draft", "One two", 1, "Draft", ""),
-                ("foreign", "", "One two", 0, "[Image #1]One two Kite", "attached"),
-                ("rows", "", "One two\nThree\nFour", 5, "", ""),
-                ("cannot clear", "", "One two", 1, "[Image #1]One  two", "attached")):
+                ("foreign", "", "One two", 0, None, "attached"),
+                ("rows", "", "One two\nThree", 6, "", ""),
+                ("cannot clear", "", "One two", 1, None, "attached")):
             with self.subTest(mode=mode, initial=initial):
                 gate, box = self.gate(mode, initial)
-                answer = self.send(gate, batch(), text)
+                records = batch()
+                body = files.references(text, [str(self.owner / f"{records[0][0]['id']}.png")], "claude")
+                expected_end = (body + " Kite" if mode == "foreign"
+                                else body.replace("One two", "One  two", 1) if mode == "cannot clear" else end)
+                answer = self.send(gate, records, text)
                 self.assertEqual(answer["state"], "unsent")
                 self.assertEqual(answer.get("reason", ""), reason)
-                self.assertEqual((box.entered, box.keys.count("clear"), box.draft), ([], clears, end))
+                self.assertEqual((box.entered, box.keys.count("clear"), box.draft), ([], clears, expected_end))
                 self.assertEqual(box.aside, "")
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_a_picture_after_another_picture_of_the_session(self):
-        """Claude Code counts the pictures of its whole session, so the sign of a picture takes the number that comes
-        after the number the box shows before it, in every message and every picture of one message. The gate takes that
-        number, and the box still holds what we typed and nothing else."""
+        """Claude Code counts folded pastes across the whole session, so each folded paste takes a number larger than
+        any sign the box showed before it."""
         for name, before, mode, count, counted, draft, text, keys, entered, state, reason, end in (
-                # `before` sends one picture with the text "Moss" first, so that the session counts it. A folded
-                # paste in the box shares the counter of the pictures, so its number stands before the next one.
-                ("a second message", True, "", 1, 0, "", "Kite", "path text enter path text enter",
-                 ["[Image #1]Moss", "[Image #2]Kite"], "delivered", "", ""),
-                ("a folded paste before", False, "", 1, 1, "[Pasted text #1]", "Kite", "save path text enter",
-                 ["[Image #2]Kite"], "delivered", "", "[Pasted text #1]"),
-                # One message names two pictures, and the session has already counted two: every picture of the
-                # message is pasted, in order, and each takes the number after the one before it.
-                ("two pictures of one message", False, "", 2, 2, "", "Kite", "path path text enter",
-                 ["[Image #3][Image #4]Kite"], "delivered", "", ""),
-                # The second paste shows the number that the first paste already showed, so the box holds one sign
-                # twice and is not what two pictures look like: the send does not go out, and the signs are cleared.
-                ("a sign that the terminal shows twice", False, "repeat", 2, 1, "", "Kite", "path path clear",
-                 [], "unsent", "", ""),
+                ("a second folded message", True, "folded", 2, 0, "", "Kite", "text enter text enter",
+                 ["[Pasted text #1 +2 lines]", "[Pasted text #2 +4 lines]"], "delivered", "", ""),
+                ("a folded paste before", False, "folded", 2, 1, "[Pasted text #1]", "Kite", "save text enter",
+                 ["[Pasted text #2 +4 lines]"], "delivered", "", "[Pasted text #1]"),
+                ("two pictures after two counted", False, "folded", 2, 2, "", "Kite", "text enter",
+                 ["[Pasted text #3 +4 lines]"], "delivered", "", ""),
                 ("a number that the session showed", False, "same", 1, 1, "[Pasted text #1]", "Kite",
-                 "save path clear save", [], "unsent", "", "[Pasted text #1]"),
-                ("a sign that a later step leaves", True, "cancel", 1, 0, "", "Kite", "path text enter path text clear",
-                 ["[Image #1]Moss"], "unsent", "", "")):
+                 "save text", [], "unsent", "attached", "[Pasted text #1 +2 lines]"),
+                ("a send cancelled before Enter", True, "cancel", 1, 0, "", "Kite", "text enter text clear",
+                 ["[Pasted text #1 +2 lines]"], "unsent", "", "")):
             with self.subTest(name):
                 gate, box = self.gate()
                 box.counted, box.draft = counted, draft
                 if before:
+                    box.mode = "folded"
                     self.assertEqual(self.send(gate, batch(), "Moss")["state"], "delivered")
                 box.mode = mode
                 answer = self.send(gate, batch(count), text)
@@ -306,10 +323,10 @@ class BoxAndReceiptDelivery(DeliveryRig):
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_picture_composer_redraw(self):
         for looks, timeout, dialog, state, keys in (
-                (1, False, False, "delivered", "save path enter"),
-                (4, False, False, "delivered", "save path enter"),
-                (0, True, False, "unsent", "save path clear save"),
-                (4, False, True, "unsent", "save path")):
+                (1, False, False, "delivered", "save text enter"),
+                (4, False, False, "delivered", "save text enter"),
+                (0, True, False, "unsent", "save text clear save"),
+                (4, False, True, "unsent", "save text")):
             with self.subTest(looks=looks, timeout=timeout, dialog=dialog):
                 gate, _ = self.gate()
                 clock = SleepClock()
@@ -339,24 +356,28 @@ class BoxAndReceiptDelivery(DeliveryRig):
         gate, _ = self.gate()
         box = ChangingHistory(gate)
         gate.call = box.call
-        answer = self.send(gate, batch(), "")
-        self.assertEqual((answer["state"], box.entered, box.draft, box.off), ("delivered", ["[Image #1]"], "", False))
+        records = batch()
+        expected = files.references("", [str(self.owner / f"{records[0][0]['id']}.png")], "claude")
+        answer = self.send(gate, records, "")
+        self.assertEqual((answer["state"], box.entered, box.draft, box.off), ("delivered", [expected], "", False))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_a_cursor_on_an_old_row_or_moving_inside_a_look(self):
-        for name, draft, text, reads, other, entered in (
-                ("text of three rows", "", "One\ncompacting\nThree", 2, False, ["[Image #1]One\ncompacting\nThree"]),
-                ("draft of two rows goes away", "Kite\nPebble", "", 2, False, ["[Image #1]"]),
-                ("moves inside the first look", "", "Moss", 1, False, ["[Image #1]Moss"]),
-                ("moves inside the second look", "", "Moss", 3, False, ["[Image #1]Moss"]),
-                ("another prompt", "", "", 2, True, [])):
+        for name, draft, text, reads, other, ok in (
+                ("text of three rows", "", "One\ncompacting\nThree", 2, False, True),
+                ("draft of two rows goes away", "Kite\nPebble", "", 2, False, True),
+                ("moves inside the first look", "", "Moss", 1, False, True),
+                ("moves inside the second look", "", "Moss", 3, False, True),
+                ("another prompt", "", "", 2, True, False)):
             with self.subTest(name):
                 gate, _ = self.gate()
                 box = LateCursor(gate, draft, reads, other)
                 gate.call = box.call
-                answer = self.send(gate, batch(), text)
+                records = batch()
+                expected = [files.references(text, [str(self.owner / f"{records[0][0]['id']}.png")], "claude")] if ok else []
+                answer = self.send(gate, records, text)
                 self.assertEqual((answer["state"], box.entered, box.draft, box.off),
-                                 ("delivered" if entered else "unsent", entered, draft, False))
+                                 ("delivered" if ok else "unsent", expected, draft, False))
 
     def test_box_as_claude_draws_it(self):
         rule = "─" * 12
@@ -398,18 +419,20 @@ class BoxAndReceiptDelivery(DeliveryRig):
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_a_picture_reaches_a_session_with_a_name(self):
         cases = (
-            ("Moss", "", ["path", "enter"], "[Image #1]"),
-            ("Moss", "Kite", ["path", "text", "enter"], "[Image #1]Kite"),
-            ("Moss who sorts the notes for a long while", "", ["path", "enter"], "[Image #1]"),
-            ("Moss compacting notes", "", ["path", "enter"], "[Image #1]"),
-            ("Moss stashed notes", "", ["path", "enter"], "[Image #1]"),
+            ("Moss", ""),
+            ("Moss", "Kite"),
+            ("Moss who sorts the notes for a long while", ""),
+            ("Moss compacting notes", ""),
+            ("Moss stashed notes", ""),
         )
-        for title, text, keys, entered in cases:
+        for title, text in cases:
             with self.subTest(title=title):
                 gate, box = self.gate()
                 box.title = title
-                answer = self.send(gate, batch(), text)
-                self.assertEqual((answer["state"], box.keys, box.entered), ("delivered", keys, [entered]))
+                records = batch()
+                expected = files.references(text, [str(self.owner / f"{records[0][0]['id']}.png")], "claude")
+                answer = self.send(gate, records, text)
+                self.assertEqual((answer["state"], box.keys, box.entered), ("delivered", ["text", "enter"], [expected]))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_a_composer_with_no_top_line(self):

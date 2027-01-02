@@ -12,17 +12,18 @@ import unittest
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
+from uuid import UUID
 
 import test_claude_terminal as terminal
-from picture_delivery_rig import PNG, DeliveryRig, batch, value
+from picture_delivery_rig import PNG, DeliveryRig, batch, picture, value
 from test_codex_adapter import ScriptedWebSocket, THREAD, completed
-from parlor_room import pictures, sessions_api
+from parlor_room import files, pictures, sessions_api
 from parlor_room.claude_terminal import ClaudeHandler
 from parlor_room.codex_adapter import CodexAdapter
 from parlor_room.codex_read_bridge import SnapshotRequest
 from parlor_room.sessions import Session
 from parlor_room.terminal_readiness import cells
-from parlor_room.transcript import process_start
+from parlor_room.transcript import picture_record, process_start
 
 
 def end_child(child):
@@ -53,11 +54,6 @@ def prompt(paths, text, queued=False):
              "message": {"role": "user", "content": "\n".join(f"[Image: source: {path}]" for path in paths)}}]
 
 
-# The signs that a mode of the box draws for the pictures it pastes: two signs for one paste, a number that the
-# pictures of the session have not reached yet, and a number that the session has already shown.
-SIGNS = {"double": "[Image #1][Image #2]", "wrong": "[Image #3]", "same": "[Image #1]"}
-
-
 class Box(terminal.FakeTerminal):
     def __init__(self, gate, mode="", draft=""):
         super().__init__(gate.pane_pid, gate.probe_tag, gate.transcript)
@@ -70,6 +66,7 @@ class Box(terminal.FakeTerminal):
         self.counted = 0    # the number that Claude Code shows for them
         self.sent = []      # the pictures of the message that stands in the box now
         self.text = ""
+        self.pending_paste = ""
         self.wait = None
         self.clear_at = None
         self.once = None     # a thing a test does once, at the first look of a send
@@ -77,7 +74,7 @@ class Box(terminal.FakeTerminal):
     def values(self):
         if self.wait and time.monotonic() >= self.wait:
             self.wait = None
-            self.draft += f"[Image #{self.counted}]"
+            self.draft += self.pending_paste
         if self.clear_at and time.monotonic() >= self.clear_at:
             self.clear_at = None
             head, _, tail = self.draft.rpartition("\n")
@@ -116,35 +113,32 @@ class Box(terminal.FakeTerminal):
             self.off = False
         if "paste-buffer" in action:
             data = self.buffer.decode()
-            if data.endswith(".png"):
-                self.keys.append("path")
-                self.paths.append(data)
-                self.sent.append(data)
-                # `repeat` is a terminal that shows the number of the picture before it again.
-                if self.mode != "repeat":
-                    self.counted += 1
-                if self.mode == "delay":
-                    self.wait = time.monotonic() + 0.3
-                elif self.mode == "gap":
-                    self.draft += (" " if self.counted > 1 else "") + f"[Image #{self.counted}]"
-                elif self.mode != "never":
-                    self.draft += SIGNS.get(self.mode, f"[Image #{self.counted}]")
+            self.keys.append("text")
+            self.text = data
+            found = files.attached(data, picture=True)
+            if found:
+                self.paths.extend(found[1])
+                self.sent = list(found[1])
+            if self.mode == "delay":
+                self.pending_paste = data
+                self.wait = time.monotonic() + 0.3
+            elif self.mode == "never":
+                pass
+            elif self.mode in ("folded", "same", "wrong"):
+                breaks = data.count("\n")
+                if self.mode != "same":
+                    self.counted = 3 if self.mode == "wrong" else self.counted + 1
+                lines = f" +{breaks} line{'s' if breaks > 1 else ''}" if breaks else ""
+                self.draft += f"[Pasted text #{self.counted}{lines}]"
+                self.text = f'\n\n<pasted_content id="fa08">\n{data}\n</pasted_content id="fa08">\n'
+            elif self.mode in ("white space", "rows", "cannot clear"):
+                # Keep the reference line intact so box_look still recognizes an attached picture when clear fails.
+                head, sep, tail = data.partition("\n\nAttached file:")
+                self.draft += head.replace(" ", "  ") + sep + tail
             else:
-                self.keys.append("text")
-                self.text = data
-                if self.mode == "folded":
-                    breaks = data.count("\n")
-                    # A folded text takes the next number of the counter that the pictures share.
-                    self.counted += 1
-                    lines = f" +{breaks} line{'s' if breaks > 1 else ''}" if breaks else ""
-                    self.draft += f" [Pasted text #{self.counted}{lines}]"
-                    self.text = f'\n\n<pasted_content id="fa08">\n{data}\n</pasted_content id="fa08">\n'
-                elif self.mode in ("white space", "rows", "cannot clear"):
-                    self.draft += data.replace(" ", "  ")
-                else:
-                    self.draft += (" " if self.mode == "gap" else "") + data
-                    if self.mode == "foreign":
-                        self.draft += " Kite"
+                self.draft += data
+                if self.mode == "foreign":
+                    self.draft += " Kite"
             if self.mode == "ended":
                 self.program = "sh"
             if self.mode == "off":
@@ -166,8 +160,7 @@ class Box(terminal.FakeTerminal):
             self.keys.append("enter")
             self.entered.append(self.draft)
             self.draft, self.aside = self.aside, ""
-            sent, body = self.sent, self.text.strip() if self.mode == "gap" else self.text
-            # The message is gone from the box, and the pictures of the session stay counted.
+            body = self.text
             self.sent, self.text = [], ""
             if self.mode == "lost":
                 raise TimeoutError
@@ -177,9 +170,10 @@ class Box(terminal.FakeTerminal):
                 else:
                     self.gate.owner_ticks += 1
             else:
+                row = {"type": "user", "uuid": value(), "timestamp": datetime.now(timezone.utc).isoformat(),
+                       "message": {"role": "user", "content": body}}
                 with self.transcript.open("a") as out:
-                    for row in prompt(sent, body):
-                        print(json.dumps(row), file=out)
+                    print(json.dumps(row), file=out)
             return b"sent"
         raise AssertionError(command)
 
@@ -221,7 +215,7 @@ class Delivery(DeliveryRig):
                 response = sessions_api.send(request)
                 self.assertEqual(response.data["state"], "unsure")
         answer = self.send(server.gate, [(record, PNG)], "", submission)
-        self.assertEqual((answer["state"], box.keys, other.keys), ("unsure", ["path", "enter"], []))
+        self.assertEqual((answer["state"], box.keys, other.keys), ("unsure", ["text", "enter"], []))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_stop_replies_while_picture_send_holds_input(self):
@@ -259,7 +253,7 @@ class Delivery(DeliveryRig):
         self.assertEqual((result["accepted"], result["reason"], box.keys), (False, "busy", []))
         resume.set()
         worker.join(5)
-        self.assertEqual(([reply["state"] for reply in replies], box.keys), (["delivered"], ["path", "enter"]))
+        self.assertEqual(([reply["state"] for reply in replies], box.keys), (["delivered"], ["text", "enter"]))
 
     @unittest.skipUnless(os.getuid(), "unprivileged gate")
     def test_a_failure_before_and_during_a_request(self):
@@ -374,6 +368,134 @@ class Delivery(DeliveryRig):
                         arrive()
                     states = {entry["id"]: entry["state"] for entry in session.read()["submissions"]}
                     self.assertEqual(states[submission], state)
+
+    def named(self, text, pasted=False):
+        """One record of Claude Code of a message that only names the pictures of the helper: the words, a blank line
+        and one line for each picture, with no image block and no marker of one. With two references the message
+        stands between two marks for pasted text, so the closing mark goes away before the last line is read."""
+        if pasted:
+            text = f'\n\n<pasted_content id="fa08">\n{text}\n</pasted_content id="fa08">\n'
+        row = {"type": "user", "uuid": value(), "timestamp": datetime.now(timezone.utc).isoformat(),
+               "message": {"role": "user", "content": text}}
+        with self.transcript.open("a") as out:
+            print(json.dumps(row), file=out)
+
+    def test_a_message_that_only_names_the_pictures(self):
+        """The words and the references go as ordinary text: no image paste and no marker of one. Such a record still
+        ends a send that is unsure, the page then shows the words and the pictures, and a text whose references name no
+        picture of this session stays the ordinary text that it is."""
+        session = self.claude()
+        for count in (1, 2):
+            with self.subTest(count=count):
+                ids = [self.store.save("rivet", "kite", value(), picture(count), "image/png")["id"]
+                       for _ in range(count)]
+                paths = [str(self.owner / f"{picture_id}.png") for picture_id in ids]
+                submission = value()
+                self.store.begin(submission, "rivet", "kite", ids, "Which shelf?", None)
+                self.store.end(submission, "unsure")
+                self.named(files.references("Which shelf?", paths, "claude"), pasted=count > 1)
+                session.refreshed = 0
+                view = session.read()
+                event = [entry for entry in view["events"] if entry["kind"] == "message"][-1]
+                self.assertEqual(event["text"], "Which shelf?")
+                self.assertEqual([row["id"] for row in event["pictures"]], ids)
+                # The send ended with the record, and the pictures belong to that message now.
+                self.assertEqual({row["id"]: row["state"] for row in view["submissions"]}[submission], "delivered")
+                self.assertEqual([row["id"] for row in self.store.describe("rivet", event["message_id"])], ids)
+        with self.subTest(count=0):
+            stray = str(self.owner / f"{value()}.png")
+            text = files.references("Which shelf?", [stray], "claude")
+            self.named(text)
+            session.refreshed = 0
+            event = [entry for entry in session.read()["events"] if entry["kind"] == "message"][-1]
+            self.assertEqual((event["text"], event.get("pictures"), event.get("message_id")), (text, None, None))
+
+    def test_references_that_do_not_match_the_send_stay_text(self):
+        """The IDs in another order, or other words, are no receipt: the send stays unsure, no picture shows, and the
+        text keeps its lines."""
+        for what, words, step in (("another order", "Which shelf?", -1), ("other words", "Which box?", 1)):
+            with self.subTest(what):
+                session = self.claude()
+                ids = [self.store.save("rivet", "kite", value(), picture(number), "image/png")["id"] for number in (1, 2)]
+                paths = [str(self.owner / f"{picture_id}.png") for picture_id in ids]
+                submission = value()
+                self.store.begin(submission, "rivet", "kite", ids, "Which shelf?", None)
+                self.store.end(submission, "unsure")
+                self.named(files.references(words, paths[::step], "claude"), pasted=True)
+                view = session.read()
+                event = [entry for entry in view["events"] if entry["kind"] == "message"][-1]
+                self.assertNotIn("pictures", event)
+                self.assertTrue(all(path in event["text"] for path in paths))
+                self.assertEqual({row["id"]: row["state"] for row in view["submissions"]}[submission], "unsure")
+
+    def test_the_exact_words_come_back_from_a_record(self):
+        names = [f"{value()}.png", f"{value()}.webp"]
+        for words in ("Which shelf?", "  Two\n\nlines  ", ""):
+            for pasted in (False, True):
+                with self.subTest(words=words, pasted=pasted):
+                    self.named(files.references(words, [f"/owner/{name}" for name in names], "claude"), pasted)
+                    record = picture_record(json.loads(self.transcript.read_text().splitlines()[-1]))
+                    self.assertEqual((record.hashed, record.names), (pictures.digest(words), names))
+
+    def codex_saved(self, body, item):
+        """A saved Codex file that shows one message of the person, with no picture part and no marker of one. The
+        record is the newest in its thread, so the look reads it as history."""
+        # The first record of a rollout names its thread as a UUID, and the app-server answers with the same one.
+        thread = str(UUID(int=7))
+        home = self.root / "home"
+        folder = home / "sessions"
+        folder.mkdir(parents=True)
+        self.enterContext(patch.dict(os.environ, CODEX_HOME=str(home)))
+        now = datetime.now(timezone.utc).isoformat()
+        rows = [{"timestamp": now, "type": "session_meta", "payload": {"id": thread, "cli_version": "0.130.0"}},
+                {"timestamp": now, "type": "event_msg",
+                 "payload": {"type": "item_completed", "thread_id": thread, "turn_id": "turn-1",
+                             "item": {"id": item, "type": "UserMessage",
+                                      "content": [{"type": "text", "text": body}]}}}]
+        path = folder / "rollout.jsonl"
+        path.write_bytes(b"".join(json.dumps(row).encode() + b"\n" for row in rows))
+        wire = ScriptedWebSocket(None)
+        wire.return_thread = thread
+        wire.status = "idle"
+        wire.settings = {"path": str(path)}
+        session = Session({"id": "rivet", "provider": "codex", "label": "Rivet", "thread": thread,
+                           "socket": str(self.root / "socket"), "send": True}, self.store)
+        session.adapter._open = lambda: wire
+        return session
+
+    def test_a_saved_codex_message_that_only_names_the_pictures(self):
+        """A saved Codex record holds no picture marker either, and its message names the pictures of the helper in
+        its own text. The words before the first of those lines are the text that the send hashed, the IDs are in the
+        order of the attachments, and they still end a send that is unsure."""
+        picture_id = self.store.save("rivet", "kite", value(), PNG, "image/png")["id"]
+        submission = value()
+        self.store.begin(submission, "rivet", "kite", [picture_id], "Which shelf?", None)
+        self.store.end(submission, "unsure")
+        text = files.references("Which shelf?", [str(self.owner / f"{picture_id}.png")], "codex")
+        session = self.codex_saved(text, "Moss")
+        states = {row["id"]: row["state"] for row in session.read()["submissions"]}
+        self.assertEqual(states[submission], "delivered")
+        self.assertEqual([row["id"] for row in self.store.describe("rivet", "Moss")], [picture_id])
+
+    def test_a_live_codex_message_that_only_names_the_pictures(self):
+        """The same words and references in a live Codex item: the record still ends a send that is unsure."""
+        now = time.time()
+        picture_id = self.store.save("rivet", "kite", value(), PNG, "image/png")["id"]
+        submission = value()
+        self.store.begin(submission, "rivet", "kite", [picture_id], "Which shelf?", None)
+        self.store.end(submission, "unsure")
+        text = files.references("Which shelf?", [str(self.owner / f"{picture_id}.png")], "codex")
+        wire = ScriptedWebSocket(None)
+        wire.status = "idle"
+        session = Session({"id": "rivet", "provider": "codex", "label": "Rivet", "thread": THREAD,
+                           "socket": str(self.root / "socket"), "send": True}, self.store)
+        session.adapter._open = lambda: wire
+        wire.next_read_events = [completed({"id": "Moss", "type": "userMessage",
+                                            "startedAtMs": int(now * 1000),
+                                            "content": [{"type": "text", "text": text}]}, "Kite")]
+        states = {row["id"]: row["state"] for row in session.read()["submissions"]}
+        self.assertEqual(states[submission], "delivered")
+        self.assertEqual([row["id"] for row in self.store.describe("rivet", "Moss")], [picture_id])
 
     def test_codex(self):
         for active, outcome, state in ((False, {"turn": {"id": "Kite"}}, "unsure"), (True, "refused", "unsent"),

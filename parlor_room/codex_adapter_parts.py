@@ -7,7 +7,7 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass
 
-from . import pictures
+from . import files, pictures
 from .codex_adapter_more import short_line
 from .masking import mask_text
 from .messages import MAX_TEXT, display_text
@@ -378,6 +378,10 @@ def _remember(self, raw, events, turn_id=None, notice=None):
             if names:
                 self._remember_pictures(raw, notice or {}, turn_id, text, names)
             text = (text + "\n" if text else "") + "Image not shown"
+        elif (found := files.attached(text)) and len(found[1]) <= pictures.MAX_PICTURES:
+            # No picture marker here: the message names the pictures of the helper in its own text, and the words
+            # before the first of those lines are the message that the send hashed.
+            self._remember_pictures(raw, notice or {}, turn_id, found[0], found[1])
     elif item_type == "imageGeneration":
         text = "Picture made"
         encoded = raw.get("result")

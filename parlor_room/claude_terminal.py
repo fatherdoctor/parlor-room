@@ -119,7 +119,7 @@ class ShowGate(AgentBox, RegisteredGate):
         """On the path of `search`, so a helper that asks for the word gets it too: the pictures folder names
         the socket of the new process."""
         super().relinked()
-        self.box_salt = self.box_left = self.late_picture = None
+        self.box_salt = self.box_left = None
         if getattr(self, "announced", False):
             self.announce()
 

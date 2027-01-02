@@ -436,6 +436,10 @@ class Rollout(transcript.TranscriptAdapter):
                                         and "image" in str(part.get("type")).lower()])
                 if names:
                     self.evidence[item] = dict(names=names, hash=pictures.digest(text), time=stamp, turn=turn)
+        elif item and first.role == "user" and (found := files.attached(first.text)) and len(found[1]) <= pictures.MAX_PICTURES:
+            # The record has no picture marker: the message names the pictures of the helper in its own text, and the
+            # words before the first of those lines are the message that the send hashed.
+            self.evidence[item] = dict(names=found[1], hash=pictures.digest(found[0]), time=stamp, turn=turn)
         made = row["payload"].get("item")
         if item and isinstance(made, dict) and codex_makes(made):
             self.made.add(offset)
