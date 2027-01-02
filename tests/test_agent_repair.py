@@ -198,7 +198,7 @@ class RepairTests(PasskeySite):
                 process = replace(find.read_process(Path("/proc") / str(again.pid), again.pid), argv=("agy", *argv))
                 with patch.object(find, "read_process", return_value=process):
                     row = self.row()
-                self.assertEqual((row.get("can_repair"), row.get("repair")), (True, "connect") if known else (None, None))
+                self.assertEqual((row.get("can_repair"), row.get("repair")), (True, "connect") if known else (False, None))
 
     def test_choice_is_bound_to_live_process(self):
         self.register()
