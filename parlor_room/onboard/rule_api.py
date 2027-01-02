@@ -58,7 +58,7 @@ def review(request, agent, choice=None):
                     if kept not in (rule_prompt.YES, rule_prompt.NO):
                         kept = None
                     return Response(200, {"agent": agent, **asdict(found), "answer": kept,
-                                          "attention": rule_prompt.saved_attention(record, state)})
+                                          "attention": rule_prompt.preview_attention(record, state)})
                 if request.body["version"] != found.version:
                     raise Refusal(409, "preview_changed")
                 results = rule_prompt.save(record, choice)

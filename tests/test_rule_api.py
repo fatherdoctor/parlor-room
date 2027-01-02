@@ -133,6 +133,27 @@ class RuleApiTests(PasskeySite):
         self.assertEqual(note.read_text(), agent_rules.CATALOG["claude"][0][1])
         self.assertTrue(agent_rules.rule_exists(str(self.work)))
 
+    def test_preview_checks_files_after_an_earlier_yes(self):
+        _, cookie = self.turn_on()
+        catalog = agent_rules.CATALOG["claude"]
+        note, settings = [self.work / path for path, _, _ in catalog]
+        note.parent.mkdir(parents=True)
+        note.write_text("Private project notes")
+        member_files.put(self.kept, {"answer": "yes"})
+        status, data, *_ = self.call(GET, method="GET", cookie=cookie)
+        self.assertEqual(status, 200)
+        self.assertEqual(data["answer"], "yes")
+        self.assertEqual(data["attention"], [
+            {"path": str(path), "code": "missing"} for path in (note, settings)
+        ])
+        self.assertEqual(note.read_text(), "Private project notes")
+
+        member_files.put(self.kept, {"answer": "yes", "attention": {str(note): "occupied"}})
+        note.write_text(catalog[0][1])
+        status, data, *_ = self.call(GET, method="GET", cookie=cookie)
+        self.assertEqual(status, 200)
+        self.assertEqual(data["attention"], [{"path": str(settings), "code": "missing"}])
+
     def test_preview_returns_the_catalog_and_choice_without_project_content(self):
         path = self.work / agent_rules.CATALOG["claude"][0][0]
         path.parent.mkdir(parents=True)

@@ -16,6 +16,7 @@ const reasons = {
   link: "The file or a folder is a symbolic link.",
   damaged: "Check the file’s size, encoding and format.",
   failed: "Parlor could not read or write the file. Check the file and the agent’s private folder.",
+  missing: "The file does not contain the expected Parlor instructions.",
 };
 const validAttention = items => Array.isArray(items) && items.every(item =>
   typeof item?.path === "string" && typeof item.code === "string");

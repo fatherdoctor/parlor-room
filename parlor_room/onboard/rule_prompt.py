@@ -71,6 +71,13 @@ def saved_attention(record, state):
     return attention((path, codes.get(path)) for path in destinations(record))
 
 
+def preview_attention(record, state):
+    saved = {item["path"]: item["code"] for item in saved_attention(record, state)}
+    if state.get("answer") != YES and not saved:
+        return []
+    return [{"path": path, "code": saved.get(path, "missing")} for path in missing(record)]
+
+
 def attention(results):
     return [{"path": path, "code": word} for path, word in results if word in ATTENTION]
 
