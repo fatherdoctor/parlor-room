@@ -6,7 +6,7 @@ import time
 from weakref import WeakKeyDictionary
 
 from . import access_history
-from .access import MAX_PASSKEYS, SEEN, public_id
+from .access import MAX_PASSKEYS, SEEN, digest, public_id
 from .audit import audit
 from .connect_requests import POLL_FIELD, UNKNOWN, Requests
 from .routes import CONNECT_CANCEL, CONNECT_POLL, CONNECT_START, Response, Route
@@ -153,11 +153,26 @@ def approve(request):
                 return _no(409, "passkeys_full", **fields)
             if not access_history.has_room(record, maker["account"], time.time()):
                 return _no(409, "history_full", **fields)
+            # Keep the account's own link rows: if the request expires before the finish, they
+            # go back where they were, for issue drops every link of the account.
+            kept = [row for row in record["invitations"] if row["account"] == wanted]
             value = access.issue(account=wanted, purpose="passkey", by=maker)
         finally:
             # Any failure after a match must end the request, including an access file write failure.
             ended = table.finish(ticket, value)
         if ended == UNKNOWN:
+            # The request expired between the take and the finish: nobody can reach the link
+            # just issued. Take it back out and put the account's own links back.
+            mark = digest(value)
+
+            def take_back(record):
+                rows = [row for row in record["invitations"] if row["digest"] != mark]
+                record["invitations"] = rows + kept
+
+            try:
+                access.change(take_back)
+            except (OSError, ValueError):
+                pass  # The 404 stands without the take-back: a broken write cannot stop the answer.
             return _unknown(request, "connect_approve", fields)
         return Response(200, {"ok": True}, audit=fields)
 
