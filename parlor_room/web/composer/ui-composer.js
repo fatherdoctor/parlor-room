@@ -519,8 +519,9 @@ function backToBox(session, state, copy, sentence, attachments) {
   if ((shown ? message.value : state.draft ?? "").trim()) return false;
   if (state.draftFile || state.draftPictures?.length) return false;
   if (attachments) Object.assign(state, attachments, { pictureNote: "" });
-  state.draft = copy.text;
+  // The generation goes first: the text then saves with the conversation it was sent to, not the one before.
   state.draftGeneration = copy.generation ?? state.generation ?? state.lastGeneration;
+  state.draft = copy.text;
   if (shown) message.value = copy.text;
   state.feedback = sentence ? { text: sentence, error: true } : null;
   // A snapshot can still confirm the first submission while its attachments are being edited.
