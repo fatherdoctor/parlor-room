@@ -163,8 +163,11 @@ state using a pin obtained from the console operator. Connector host keys rotate
 
 Codex connections verify the local socket peer UID. Set `owner_uid` in the session configuration when the app-server runs under a different user. Without `owner_uid`, the peer must run as the console user.
 
-On Windows, set `read_pipe` to the name of the read-only bridge's pipe instead. Such a session takes no `send` or
-`approvals`; see [Linking agents](linking-agents.md).
+On Windows, run the room, the agent and the join command in the same WSL distribution
+([Setup and recovery](setup-and-recovery.md)). Do not use `read_pipe` there: a site in WSL refuses it, because
+a named pipe opens only on native Windows. The key names the pipe of the read-only Codex bridge for a reader on native
+Windows, where the page has no supported setup or sign-in. Such a session takes no `send` or `approvals`; see
+[Linking agents](linking-agents.md#on-windows-read-only).
 
 Claude and Gemini sessions take input through an owner-side gate; its settings (`input_socket`, `input_uid`) are in
 [Security model](security-model.md).

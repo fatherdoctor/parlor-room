@@ -20,7 +20,7 @@ from uuid import UUID
 from parlor_room import windows_codex, windows_pipe
 from parlor_room.codex_adapter import UnixWebSocket
 from parlor_room.messages import MAX_JSON
-from parlor_room.windows_codex import PipeCodexAdapter, ReadOnlyWebSocket, WindowsCodexAdapter, answer
+from parlor_room.windows_codex import PipeCodexAdapter, ReadOnlyWebSocket, WindowsCodexAdapter, answer, serve_one
 from test_codex_adapter import ScriptedWebSocket
 
 # The paired fixtures import the room, which imports fcntl for unrelated Unix work.
@@ -291,6 +291,101 @@ class SocketPathTests(unittest.TestCase):
         opened.assert_called_once_with(windows_codex.LITERAL + plain, windows_codex.FILE_READ_ATTRIBUTES)
         self.assertEqual(connected, [(plain.encode(), [True])])
         self.assertEqual(held, [])
+
+
+class BridgeCommand(unittest.TestCase):
+    """Runs the bridge command with an invented configuration. It holds no test of its own."""
+
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        # A test computer may run everything as administrator, and other systems do not have this call.
+        self.replace(windows_codex.ctypes, "windll", Mock(**{"shell32.IsUserAnAdmin.return_value": 0}), create=True)
+        # The bridge serves for ever, so the first request ends it as Ctrl+C would.
+        self.serve = self.replace(windows_codex, "serve_one", Mock(side_effect=KeyboardInterrupt))
+
+    def replace(self, target, name, value, **options):
+        return self.enterContext(patch.object(target, name, value, **options))
+
+    def start_bridge(self, app_socket, pipe=PIPE_SESSION["read_pipe"]):
+        """The exit status and what the owner reads. The status is None for a bridge that came to serve."""
+        config, errors = self.folder / "owner.json", io.StringIO()
+        config.write_text(json.dumps({"app_socket": app_socket, "thread": THREAD, "read_pipe": pipe}), encoding="utf-8")
+        with patch.object(sys, "argv", ["windows_codex", str(config)]), contextlib.redirect_stderr(errors):
+            try:
+                windows_codex.main()
+            except KeyboardInterrupt:
+                return None, errors.getvalue()
+            except SystemExit as stop:
+                return stop.code, errors.getvalue()
+
+
+class BridgeStartTests(BridgeCommand):
+    """Every Windows call is replaced, so these run on every host."""
+
+    def setUp(self):
+        super().setUp()
+        self.replace(windows_codex, "check_name", lambda name: name)
+        self.replace(windows_codex, "check_local", lambda path: None)
+        self.replace(windows_pipe, "process_identity", Mock())
+        self.opened = self.replace(windows_codex, "private_folder", Mock(side_effect=FileNotFoundError))
+        self.server = self.replace(windows_codex, "PipeServer", MagicMock())
+
+    @staticmethod
+    def folder_for(size, letter, root, separator):
+        """A folder below `root` in which the path of `sample.sock` takes this many bytes."""
+        room = size - len((root + separator + "sample.sock").encode())
+        count, rest = divmod(room, len(letter.encode()))
+        return root + letter * count + "a" * rest
+
+    def test_the_length_of_the_real_address_decides_before_the_bridge_serves(self):
+        root = Path(tempfile.gettempdir()).anchor
+        for letter in ("a", "\u00e9", "\U0001f600"):
+            for size, status in ((107, None), (108, 2)):
+                # A short name can stand for a long one, and the other way round. A missing folder counts as written.
+                for label, written, real in (("missing", size, None), ("longer", 60, size), ("shorter", 150, size)):
+                    with self.subTest(letter=letter, size=size, folder=label):
+                        self.server.reset_mock()
+                        path = self.folder_for(written, letter, root, os.sep) + os.sep + "sample.sock"
+                        self.assertEqual(len(path.encode()), written)
+                        self.opened.side_effect = FileNotFoundError if real is None else None
+                        if real is not None:
+                            folder = windows_codex.LITERAL + self.folder_for(real, letter, "C:\\", "\\")
+                            self.opened.return_value = contextlib.nullcontext(PureWindowsPath(folder))
+                        found, message = self.start_bridge(path)
+                        self.assertEqual(found, status, message)
+                        self.assertEqual(self.server.called, status is None)
+                        self.assertEqual("app_socket" in message, status is not None)
+
+    def test_a_pipe_that_windows_does_not_create_ends_with_advice(self):
+        for code, may_be_taken in ((5, True), (231, True), (8, False), (None, False)):
+            with self.subTest(code):
+                error = OSError("Sample failure")
+                error.winerror = code
+                self.server.side_effect = error
+                status, message = self.start_bridge(UNUSED)
+                self.assertEqual(status, 2)
+                self.assertIn("Sample failure", message)
+                self.assertEqual("read_pipe" in message, may_be_taken)
+        self.serve.assert_not_called()
+
+
+@unittest.skipUnless(os.name == "nt", "named pipes need Windows")
+class HeldPipeTests(BridgeCommand):
+    def test_a_second_bridge_explains_itself_and_the_first_still_answers(self):
+        name = rf"\\.\pipe\parlor-room-start-{os.getpid()}"
+        path = str(self.folder / "sample.sock")
+        first, adapter = windows_pipe.PipeServer(name), Mock()
+        self.addCleanup(first.close)
+        adapter.snapshot.return_value = {"events": [], "status": "Connected", "generation": GENERATION}
+        status, message = self.start_bridge(path, name)
+        self.assertEqual(status, 2)
+        self.assertIn("read_pipe", message)
+        # `serve_one` of the module is replaced for the command. The first bridge uses the real one.
+        worker = self.enterContext(ThreadPoolExecutor(1)).submit(serve_one, first, adapter, 10)
+        self.assertEqual(PipeCodexAdapter(name).snapshot()["status"], "Connected")
+        worker.result()
+        # The advice works: another name starts beside the first bridge.
+        self.assertEqual(self.start_bridge(path, name + "-other"), (None, ""))
 
 
 class SavedPipeTests(unittest.TestCase):

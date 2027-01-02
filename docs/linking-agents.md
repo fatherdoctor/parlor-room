@@ -6,6 +6,8 @@ Run `parlor-room join` to link a running agent. For a new writable session, open
 and run `parlor-room start-agent claude`. Review the request on the page, choose its write and wake powers, and
 press **Allow**. An agent in a plain terminal is read-only. Run `parlor-room leave` to unlink a session.
 
+On Windows, run the room, the agent and these commands in the same WSL distribution, under the same Linux account.
+
 On a new site, the first agent page offers Claude Code, Codex and Antigravity. Choose a program and copy its
 start command into the terminal; Antigravity uses `agy` in that command. An agent that asks to join shows its
 program and folder name beside its @ name. Choose whether to allow writing and, where available, let rooms wake it.
@@ -44,8 +46,8 @@ ends depends on the computer:
 Each of them starts the helper again 5 seconds after it ended, with at most 5 starts in 5 minutes. After that it gives up.
 `parlor-room join` then starts the helper again.
 
-**A service of your account** ends when you sign out, unless your account lingers. To keep the helper then, and to start
-it with the computer, run this once. `join` prints the line when it is needed:
+**A service of your account** starts when you sign in to Linux and ends when you sign out, unless your account lingers. To
+keep the helper then, and to start it with the Linux system, run this once. `join` prints the line when it is needed:
 
     loginctl enable-linger
 
@@ -60,7 +62,12 @@ in the background and sets up the service of your account. Without an administra
 `join` prints here too.
 
 **No systemd.** The helper is gone after a restart of the computer. `join` prints a line that begins with `@reboot`. Add
-it with `crontab -e`, and cron starts the helper with the computer.
+it with `crontab -e`, and cron starts the helper when cron itself starts. So cron must be installed and must start with the
+Linux system; without systemd that is not always so. If it does not, run `parlor-room join` after each restart.
+
+**On Windows,** each of these works inside the WSL distribution only. Signing in to Windows does not start the
+distribution, and neither a service, nor linger, nor cron can do that. After a restart of Windows, open a terminal of the
+same distribution, leave it open, and run `parlor-room doctor`. It names the command for what does not run.
 
 After an update of Parlor Room, run `parlor-room join` when nothing keeps the helper of an agent. It brings back a helper
 that ended. If you ended a helper with `parlor-room leave`, check `parlor-room permissions status NAME` after rejoining
@@ -242,13 +249,18 @@ The page does not show the queue and cannot edit or remove a message in it. An o
 
 ### On Windows (read-only)
 
-Run `python -m parlor_room.windows_codex OWNER_CONFIG` under the account that runs Codex, without administrator rights. The owner config holds exactly these three values:
+**To use Parlor Room on Windows, do not start here.** Run Codex in the same WSL distribution as the room, with `parlor-room start-agent codex`. This part describes a building block for native Windows, and it does not give you a page that you can sign in to:
+
+- The bridge serves only a Windows named pipe. Only a reader on native Windows, under the same Windows account, can open it. A room in WSL refuses `read_pipe` and asks for a Unix socket, so never put the pipe's name into a site in WSL.
+- Native Windows has no supported setup or sign-in for the page: the interactive `parlor-room setup` stops there, and `key` and `enroll-device` need a call that Python has only on Unix.
+
+To run the bridge for work on native Windows support, run `python -m parlor_room.windows_codex OWNER_CONFIG` on native Windows under the account that runs Codex, without administrator rights. The owner config holds exactly these three values:
 
 - `app_socket`: the app-server's Unix socket. A Codex that uses its background server has it at `app-server-control\app-server-control.sock` in the Codex home folder. Give its real path on a fixed disk of this computer. The bridge refuses network and `subst` drives, and any path with a link or junction in it.
 - `thread`: the ID of the registered conversation.
-- `read_pipe`: a pipe name for the room, such as `\\.\pipe\parlor-room-codex`. Double each backslash in JSON.
+- `read_pipe`: a pipe name for the native reader, such as `\\.\pipe\parlor-room-codex`. Double each backslash in JSON.
 
-Set the same `read_pipe` in the console session. The room must run under the same account. The bridge never starts Codex and never loads a conversation: one that no server has loaded shows as unavailable. It cannot send, change the queue or answer an approval, and it refuses a config that names anything else. A Codex that runs with `--no-daemon` has no socket, so it cannot be linked. Do not pause the bridge's console window, for example by selecting text in it: a refused caller is logged there, and the bridge waits until that line is written.
+A session row on native Windows names the same `read_pipe`, and its reader must run under the same Windows account. The bridge never starts Codex and never loads a conversation: one that no server has loaded shows as unavailable. It cannot send, change the queue or answer an approval, and it refuses a config that names anything else. A Codex that runs with `--no-daemon` has no socket, so it cannot be linked. Do not pause the bridge's console window, for example by selecting text in it: a refused caller is logged there, and the bridge waits until that line is written.
 
 ## Registered terminal owner
 
