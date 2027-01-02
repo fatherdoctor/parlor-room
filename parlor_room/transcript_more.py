@@ -682,15 +682,38 @@ def earlier_page(self, generation, end):
     return {"events": found[0], "earlier": found[1], "week": self.before.ended, **unsupported}
 
 
+def reopened(self, approval_id):
+    """The pair of one request that this adapter holds no memory of, taken from the gate itself and put back into
+    `offered` and `asked`: after a restart of the server both are empty while the page still holds its card. None when
+    the gate holds no such request. A gate that gives no list says nothing about the request, so that is a
+    RuntimeError and never the word that it closed."""
+    try:
+        reply = self.exchange({"type": "permission_list"}, timeout=2)
+    except (OSError, RuntimeError, ValueError, RecursionError) as exc:
+        raise RuntimeError("Terminal unavailable") from exc  # No answer left.
+    if isinstance(entries := reply.get("permissions"), list) and (given := reply.get("owner_generation")):
+        # The gate names the generation of its owner; a server that has just started has no status of its own yet.
+        self.owner_generation = self.owner_generation or given
+        for entry in entries:
+            parsed = _at("permission_card", permission_card)(entry, self.provider)
+            if parsed is not None and parsed[0]["id"] == approval_id:
+                self.offered[approval_id] = self.asked[approval_id] = parsed
+                return parsed
+
+
 def decide(self, approval_id, decision, values=None, *, by=None):
-    """Answer a request that the last snapshot showed: one `permission_answer`, never a second one. It returns when
-    the provider confirmed the choice. `DecisionRefused` says why it did not, or that nobody knows."""
+    """Answer a request that the last snapshot showed, or one that the gate holds open with that ID: a single
+    `permission_answer`, never a second one. It returns when the provider confirmed the choice. `DecisionRefused` says
+    why it did not, or that nobody knows."""
     self.adopt()
     if approval_id not in self.offered:
         kept = self.answered.get(approval_id)
         if self.provider == "gemini" and kept is not None and kept[1] is not None:
             raise DecisionRefused("unsure")
-        raise DecisionRefused("closed")
+        # This memory cannot say that a request it never showed and never answered has closed: after a restart of the
+        # server it is empty while the gate still holds the request, so the gate has the last word.
+        if approval_id in self.asked or approval_id in self.answered or reopened(self, approval_id) is None:
+            raise DecisionRefused("closed")
     card, short = self.offered[approval_id]
     if decision not in [choice["id"] for choice in card["choices"]]:
         raise ValueError("This choice was not offered")
