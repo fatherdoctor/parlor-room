@@ -163,7 +163,7 @@ function storyTests() {
         await first.getByRole("button", { name: "Allow" }).click();
         await streamOf("claude-rivet");
         assert.deepEqual(server.posts, [["allow", { agent: "claude-rivet", handle: "rivet", write: false, wake: false }]]);
-        await page.locator(".chat-lines", { hasText: "parlor-room start-agent claude" }).waitFor();
+        await page.locator(".chat-lines", { hasText: "Read only." }).waitFor();
         await fits("the lines at the box");
 
         // Steps 5 and 6: one that can be written to.
