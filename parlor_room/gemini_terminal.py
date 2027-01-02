@@ -8,8 +8,8 @@ may happen after the current reply. A send refuses while the look says
 
 Stop presses Escape once for the turn that the page showed, in the steps of
 Claude (`ClaudeGate.try_stop`), and only for the program that passed the trial
-of docs/designs/stop-a-turn.md, section 6: `agy`. A question refuses, and no
-key clears a text in the box.
+of docs/designs/stop-a-turn.md, section 6: `agy`. An unknown menu has a separate
+confirmed Stop that ends the registered instance through its Linux process handle.
 
 A send with pictures takes the guarded steps of Claude (`PictureSend`) with the
 sign of Antigravity CLI: a Gemini chat takes one to four pictures with a text,
@@ -27,6 +27,9 @@ import hashlib
 import json
 import os
 import re
+import secrets
+import select
+import signal
 import socketserver
 import stat
 import subprocess
@@ -37,8 +40,11 @@ from pathlib import Path
 
 from . import files, pictures, terminal_owner
 from .audit import audit
-from .claude_terminal import ClaudeGate, PictureSend
-from .gemini_menu import SCREENS, Menu, fingerprint, load_menus, read_menu
+from .claude_terminal import STOP_PAUSE, ClaudeGate, PictureSend
+from .gemini_menu import (
+    PROCESS_STOP_RELEASES, SCREENS, Menu, fingerprint, load_menus, read_menu, read_question, waiting_menu,
+)
+from .questions import QUESTION_CHOICES
 from .gemini_terminal_parts import (
     ATTACHED_ROW, EFFORTS, GEMINI_INTERRUPTS, KEY_HINT, MAX_FOOTER_PART, MAX_REPLY, SIGN, STOP_PROGRAMS,
     TURN_FOOTER, TURN_ID, UNSUPPORTED, UPLOADS, GeminiGate, GeminiPictureSend, attached_pictures, footer_context,
@@ -156,29 +162,34 @@ class MenuAnswers:
     def listed(self):
         """The menus of the version of this process, or None. The program is asked once for each process, beside the
         answers of the gate, because it can take a moment."""
-        process = self.gate.owner_pid, self.gate.owner_ticks
+        pid = self.gate.owner_pid
+        info = os.stat(f"/proc/{pid}/exe")
+        process = pid, self.gate.owner_ticks, info.st_dev, info.st_ino, info.st_ctime_ns
         if self.asked != process:
             self.asked, self.version, self.menus = process, None, None
             threading.Thread(target=self.ask_version, args=(process,), daemon=True).start()
         return self.menus
 
     def ask_version(self, process):
-        version = process_version(*process, self.gate.uid)
+        version = process_version(*process[:2], self.gate.uid)
         menus = load_menus(version, self.screens)
-        if self.asked == process:
-            self.version = version
-            self.menus = menus
+        with self.lock:
+            if self.asked == process:
+                self.version = version
+                self.menus = menus
 
     def shown(self):
         """The menu that the last look shows, or None."""
         gate, listed = self.gate, self.listed()
-        if listed is None or gate.look is None or not gate.look[4]:
+        if gate.look is None or not gate.look[4]:
             return None
         size = gate.pane_size()
         if size is None:
             return None
         try:
-            menu = read_menu(gate.look[1], size[0], listed)
+            rows = gate.look[1]
+            menu = read_question(rows, size[0], self.version) if len(rows) <= size[1] else None
+            menu = menu or read_menu(rows, size[0], listed)
         except (KeyError, TypeError, IndexError, AttributeError):
             return None  # A list with a part missing.
         if menu is None:
@@ -256,11 +267,18 @@ class MenuAnswers:
         if menu.text not in "\n".join(menu.rows):
             return False
         state = self.state()
+        if menu.kind == "question":
+            return state is not None and self.gate.menu_stands(state, shown.size, menu.places)
         return state is not None and self.gate.menu_stands(
             state, shown.size, (*menu.places, menu.numbered[menu.allow], menu.numbered[menu.deny]))
 
     @staticmethod
     def content(menu):
+        if menu.kind == "question":
+            options = [{"label": label, "value": digit} for digit, label in menu.labels.items()]
+            return {"context": {"Tool": "agy Question", "Question": menu.text}, "kind": "question",
+                    "choices": QUESTION_CHOICES, "fields": [{"name": "choice", "label": "Choice",
+                                                            "type": "choice", "required": True, "options": options}]}
         tool, part = MENU_PARTS[menu.kind]
         return {"context": {"Tool": tool, part: menu.text}, "choices": MENU_CHOICES}
 
@@ -309,23 +327,25 @@ class MenuAnswers:
                     return None
                 time.sleep(self.pause)
 
-    def answer(self, request, choice):
+    def answer(self, request, choice, values=None):
         """At most one number for the open request, and the word for the relay."""
         with self.lock:
             if self.open != request or self.blocked:
                 return GONE  # A look was faster, and what is open now is another question.
             self.open = None
             self.tried.add(request)
+            if hasattr(self.gate, "helper"):
+                self.gate.helper.keep_up()
             held = self.hold()
             if held is None:
                 return GONE
             with held:
                 try:
-                    return self.press(request, choice)
+                    return self.press(request, choice, values)
                 except (OSError, ValueError, subprocess.SubprocessError):
                     return UNCERTAIN if self.sent is not None else GONE
 
-    def press(self, request, choice):
+    def press(self, request, choice, values):
         gate = self.gate
         gate.inspect()
         box = gate.message_box()
@@ -339,16 +359,34 @@ class MenuAnswers:
             self.blocked = True
             return GONE
         state = self.state()
-        if state is None or not self.relay.is_wanted():
+        if (state is None or not gate.enabled() or not gate.owner_current() or not self.relay.is_wanted()
+                or self.generation != gate.generation):
             return GONE
         menu = shown.menu
-        number = {"allow": menu.allow, "deny": menu.deny}[choice]
+        if menu.kind == "question":
+            number = values.get("choice") if isinstance(values, dict) else None
+            if not (choice == "answer" and number in menu.labels or choice == "deny" and values is None):
+                return GONE
+        else:
+            number = {"allow": menu.allow, "deny": menu.deny}[choice]
         left = gate.digit_left
         # Noted before the key: a failure from here on counts as a number that went out.
         self.sent, self.blocked = (request, number), True
-        gate.digit_left = self.box if left is None else left
-        pressed = gate.press_number(state, shown.size, menu.places, menu.numbered[number], number,
-                                    time.monotonic() + self.press_seconds)
+        if number is None:
+            # Escape skips only this complete single-choice menu. Never use the turn Stop path.
+            condition = gate.menu_condition(state, shown.size, menu.places)
+            if condition is None:
+                pressed = "stale"
+            else:
+                result = gate.call("if-shell", "-F", "-t", gate.pane, condition,
+                                   f"send-keys -t {gate.pane} Escape ; display-message -p pressed",
+                                   "display-message -p stale", timeout=self.press_seconds).strip()
+                pressed = result.decode()
+        else:
+            gate.digit_left = self.box if left is None else left
+            place = menu.numbered[number]
+            places = tuple(i for i in menu.places if i != place)
+            pressed = gate.press_number(state, shown.size, places, place, number, time.monotonic() + self.press_seconds)
         if pressed == "stale":
             self.sent, self.blocked, gate.digit_left = None, False, left
             return GONE
@@ -382,6 +420,137 @@ class MenuAnswers:
         self.begin(box)
         self.relay.withdraw(self.producer, request, answered=False)
         return UNCERTAIN
+
+
+def native_instance(gate):
+    """Require the registered executable itself. A shell, runtime or renamed command line is insufficient."""
+    pid = gate.owner_pid
+    command = terminal_owner.process_command(pid, gate.uid)
+    path = f"/proc/{pid}/exe"
+    if (not command or command[0] != "agy" or not command[1] or Path(command[1][0]).name != "agy"
+            or Path(os.readlink(path)).name != "agy" or gate.program() != "agy" or not gate.owner_current()):
+        return None
+    info = os.stat(path)
+    return pid, gate.owner_ticks, gate.generation, info.st_dev, info.st_ino, info.st_ctime_ns
+
+
+def menu_identity(gate, request=None):
+    """Bind a Stop to this observation, even for a menu outside a turn such as /model."""
+    look = gate.look
+    if (not gate.stop_enabled or gate.trial.word is not None or not look or not look[4]
+            or look[0] != "dialog" or not waiting_menu(look[1])):
+        return None
+    instance = native_instance(gate)
+    size = gate.pane_size()
+    if not instance or not size:
+        return None
+    source = gate.open_transcript(request)
+    if source is None:
+        return None
+    with source:
+        info = os.fstat(source.fileno())
+    return (instance, gate.tmux_identity, gate.probe_tag, gate.pane, gate.pane_pid, gate.pane_ticks, size,
+            info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
+            hashlib.sha256(json.dumps(look).encode()).digest())
+
+
+def menu_status(gate, result):
+    previous = getattr(gate, "end_offer", None)
+    gate.end_offer = None
+    answers = gate.menu_answers
+    if answers is not None:
+        answers.look()
+    if result["reason"] != "dialog" or not gate.look or not waiting_menu(gate.look[1]):
+        return
+    if answers and answers.open:
+        result["question"] = True
+        return
+    result.update(ready=False, menu="unknown")
+    if not callable(getattr(os, "pidfd_open", None)) or not callable(getattr(signal, "pidfd_send_signal", None)):
+        return
+    try:
+        identity = menu_identity(gate)
+        if not identity or getattr(gate, "ending", None) == identity[0]:
+            return
+        # Stop is a write capability, independent of whether permission answers are configured.
+        if answers is None:
+            if not hasattr(gate, "menu_reader"):
+                gate.menu_reader = MenuAnswers(gate, None)
+            answers = gate.menu_reader
+        with answers.lock:
+            shown = answers.shown()
+            if answers.version not in PROCESS_STOP_RELEASES:
+                return
+            if shown is not None and answers.pressable(shown):
+                result.pop("menu")
+                return
+        handle = os.pidfd_open(gate.owner_pid)
+        try:
+            if native_instance(gate) != identity[0]:
+                return
+        finally:
+            os.close(handle)
+        if not previous or previous[0] != identity:
+            previous = identity, "menu-" + secrets.token_hex(16)
+        gate.end_offer = previous
+        result.update(turn=previous[1], question=True)
+        result["controls"]["stop"] = True
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return
+
+
+def end_session(gate, request, attempt):
+    if set(request) - {"id", "type", "mode", "owner_generation", "transcript", "turn"}:
+        return "unknown"
+    if hasattr(gate, "helper"):
+        gate.helper.keep_up()
+    with gate.lock():
+        offer = getattr(gate, "end_offer", None)
+        if (not offer or offer[1] != request.get("turn") or request.get("owner_generation") != gate.generation
+                or not gate.stop_enabled or not gate.enabled() or not gate.owner_current()):
+            return "unknown"
+        if time.monotonic() - gate.last_escape < STOP_PAUSE:
+            return "again"
+        identity, _ = offer
+        instance = identity[0]
+        handle = os.pidfd_open(instance[0])
+        try:
+            poll = select.poll()
+            poll.register(handle, select.POLLIN)
+            reason, state = gate.inspect()
+            if (reason != "dialog" or state is None or menu_identity(gate, request) != identity
+                    or gate.end_offer != offer or not gate.enabled() or native_instance(gate) != instance
+                    or not gate.stop_enabled or gate.trial.word is not None or poll.poll(0)):
+                return "unknown"
+            gate.ending = instance
+            gate.last_escape = time.monotonic()
+            attempt["armed"] = True
+            signal.pidfd_send_signal(handle, signal.SIGTERM)
+            return "exited" if any(flags & select.POLLIN for _, flags in poll.poll(900)) else "unconfirmed"
+        finally:
+            if gate.end_offer == offer:
+                gate.end_offer = None
+            os.close(handle)
+
+
+def stop_request(gate, request, uid):
+    turn = request.get("turn") if isinstance(request, dict) else None
+    formed = isinstance(turn, str) and TURN_ID.fullmatch(turn) is not None
+    attempt = {"armed": False}
+    word, text_left = "unknown", False
+    try:
+        if uid == gate.caller_uid and isinstance(request, dict) and request.get("type") == "stop":
+            if request.get("mode") == "end_session":
+                word = end_session(gate, request, attempt)
+            elif formed and "mode" not in request:
+                word, text_left = gate.try_stop(request, turn, attempt)
+    except Exception:
+        word = "unconfirmed" if attempt["armed"] else "unknown"
+    outcome = {"pressed": "pressed", "exited": "pressed", "unconfirmed": "unconfirmed"}.get(word, "refused")
+    audit("gate_stop", outcome, code=word, **({"correlation_id": turn} if formed else {}))
+    if word in ("pressed", "exited"):
+        return {"accepted": True, "result": word, "text_left": text_left}
+    return {"accepted": False, "reason": word}
 
 
 def picture_call(path, identity, step):

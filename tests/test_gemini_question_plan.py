@@ -1,0 +1,195 @@
+"""Synthetic agy screens through the gate, the relay and the transcript adapter."""
+
+import os
+import select
+import signal
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import test_gemini_menu_answer as menus
+from parlor_room.messages import MessageError
+from parlor_room.snapshot import DecisionRefused
+from parlor_room.transcript import TranscriptAdapter
+
+
+def screen(rows, columns=80):
+    return SimpleNamespace(rows=rows, cursor=(0, len(rows) - 1), size=(columns, 24 if columns == 80 else 35))
+
+
+def question(columns=80, tasks=False):
+    right = "auto · Gemini Neon · low" + (" · 1 task(s) · /tasks" if tasks else "")
+    return screen(["? Pick a color?", "Question", "─" * columns, "Question 1/1: Pick a color?",
+                   "> 1. (Recommended) Red", "  2. Blue", "  3. Green", "  4. Write-in...",
+                   "  ↑/↓ Navigate · enter Select · esc Skip", "esc to cancel".ljust(columns - len(right)) + right],
+                  columns)
+
+
+def overlay(columns, artifact=False):
+    rows = ["─" * columns, ">", "─" * columns]
+    if artifact:
+        rows.extend(["Action required (2 left)", "› □ new plan.md   open  approve reject", "  □ new draft.md",
+                     "Keyboard: ↑/↓ Navigate  y/n Approve/reject  shift+a Approve all  p Preview",
+                     "  ctrl+g open in editor  esc Done"])
+    else:
+        rows.extend(["Switch Model", "  Search:", "> Gemini Neon       (current)",
+                     "Keyboard: ↑/↓ Navigate  ←/→ Effort  enter Select  esc Go Back"])
+    return screen([*rows, "auto · Gemini Neon · low".rjust(columns)], columns)
+
+
+@unittest.skipUnless(os.path.isdir("/proc/self") and os.geteuid(), "needs an unprivileged Linux owner")
+class GeminiQuestions(unittest.TestCase):
+    setUp = menus.AnswerTests.setUp
+    fresh = menus.AnswerTests.fresh
+    ask = menus.AnswerTests.ask
+    look = menus.AnswerTests.look
+    shows = menus.AnswerTests.shows
+
+    def view(self, panel, *, installed=False):
+        self.fresh()
+        if installed:
+            self.gate.menu_answers.screens = self.root / "absent"
+        self.look(menus.BOX)
+        self.look(panel)
+        adapter = TranscriptAdapter(self.transcript, "synthetic", "gemini", os.geteuid())
+
+        def exchange(request, **kwargs):
+            fields = dict(request)
+            return self.ask(fields.pop("type"), **fields)
+
+        adapter.exchange = exchange
+        return adapter, adapter.snapshot()
+
+    def test_complete_question(self):
+        for width, tasks, installed, digit in ((80, False, True, "2"), (120, False, False, "3"), (80, True, True, "1")):
+            with self.subTest(width=width, tasks=tasks):
+                adapter, view = self.view(question(width, tasks), installed=installed)
+                card, = view["pending"]
+                field, = card["fields"]
+                self.assertEqual(card["parts"][0]["text"], "Pick a color?")
+                self.assertEqual([o["label"] for o in field["options"]], ["(Recommended) Red", "Blue", "Green"])
+                with self.assertRaises(MessageError):
+                    adapter.decide(card["id"], "answer", {field["name"]: "4"})
+                self.terminal.at_press[digit] = self.shows(menus.AFTER)
+                adapter.decide(card["id"], "answer", {field["name"]: digit})
+                with self.assertRaises(DecisionRefused):
+                    adapter.decide(card["id"], "answer", {field["name"]: digit})
+                self.assertEqual(self.terminal.keys, [digit])
+
+    def test_decline_skips_once(self):
+        adapter, view = self.view(question())
+        call = self.terminal.call
+
+        def terminal(command, *args, **kwargs):
+            if command == "if-shell" and " Escape " in args[-2]:
+                if self.terminal.expand(args[-3]) == "1":
+                    self.terminal.keys.append("Escape")
+                    self.terminal.show(menus.AFTER)
+                    return b"pressed"
+                return b"stale"
+            return call(command, *args, **kwargs)
+
+        self.gate.call = terminal
+        adapter.decide(view["pending"][0]["id"], "deny")
+        self.assertEqual(self.terminal.keys, ["Escape"])
+
+    def test_local_answer_or_lost_permission(self):
+        for case in ("another choice", "local", "off", "process"):
+            with self.subTest(case):
+                adapter, view = self.view(question())
+                card, = view["pending"]
+                if case == "another choice":
+                    self.terminal.before_press = self.shows(menus.changed(question(), "  3. Green", "  3. Gray"))
+                elif case == "local":
+                    self.terminal.show(menus.AFTER)
+                elif case == "off":
+                    self.gate.permissions.wanted = lambda: False
+                else:
+                    self.terminal.program = "sh"
+                with self.assertRaises(DecisionRefused):
+                    adapter.decide(card["id"], "answer", {"choice": "2"})
+                self.assertEqual(self.terminal.keys, [])
+
+    def test_no_answer_for_unsupported_screens(self):
+        rows = question().rows
+        value = "ghp_" + "x" * 40
+        cases = {
+            "ticks": screen([*rows[:4], "> 1. [ ] Red", *rows[5:8],
+                             "  ↑/↓ Navigate · space Toggle · enter Submit · esc Skip", rows[-1]]),
+            "write in": screen([*rows[:7], "> 4. Write-in...", "  Your answer:", "  enter Submit · esc Back", rows[-1]]),
+            "clipped": screen(rows[2:]),
+            "edge": menus.changed(question(), rows[5], "  2. " + "x" * 75),
+            "masked": menus.changed(question(), rows[5], "  2. " + value),
+            "two digits": menus.changed(question(), rows[6], "  10. Green"),
+            "cut sign": menus.changed(question(), rows[5], "  2. Blue…"),
+            "unknown": menus.changed(question(), rows[8], "  Press enter"),
+            "model": overlay(120),
+            "artifact": overlay(80, True),
+        }
+        for name, panel in cases.items():
+            with self.subTest(name):
+                _, view = self.view(panel)
+                self.assertFalse(view["pending"])
+                self.assertFalse(view["send"])
+                self.assertFalse(self.terminal.keys)
+        self.version.return_value = "1.5.31"
+        self.assertFalse(self.view(question())[1]["pending"])
+        for width in (80, 120):
+            idle = screen(["  Do you approve proceeding with this plan?", "1 artifact · /artifact to review",
+                           "─" * width, ">", "─" * width, "? for shortcuts".ljust(width - 24) + "plan · Gemini Neon · low"], width)
+            idle.cursor = (2, 3)
+            _, view = self.view(idle)
+            self.assertFalse(view["pending"])
+            self.assertNotIn("controls", view)
+            self.assertTrue(view["send"])
+
+    @unittest.skipUnless(hasattr(os, "pidfd_open"), "needs process handles")
+    def test_confirmed_end_checks_the_live_offer_and_waits_for_exit(self):
+        # No signal leaves this stand-in. The registered process in this fixture is the test runner.
+        send = self.enterContext(patch.object(signal, "pidfd_send_signal"))
+        opened = self.enterContext(patch.object(os, "pidfd_open", side_effect=lambda pid: os.open(os.devnull, os.O_RDONLY)))
+        poll = self.enterContext(patch.object(select, "poll")).return_value
+        command = self.enterContext(patch("parlor_room.terminal_owner.process_command"))
+        self.enterContext(patch("parlor_room.gemini_terminal.os.readlink", return_value="agy"))
+        for case in ("exit", "timeout", "screen", "process", "off", "disabled", "transcript", "generation", "lock"):
+            with self.subTest(case):
+                send.reset_mock()
+                poll.poll.side_effect = [[], [(1, select.POLLIN)] if case == "exit" else []]
+                command.return_value = ("agy", ["agy"])
+                panel = question() if case == "timeout" else overlay(80)
+                if case == "timeout":
+                    panel = menus.changed(panel, "  3. Green", "  3. Green…")
+                adapter, view = self.view(panel)
+                self.gate.last_escape = 0
+                value = view["controls"]["stop"]
+                with self.assertRaises(ValueError):
+                    adapter.control("stop", value, view["generation"])
+                self.assertFalse(send.called)
+                if case == "screen":
+                    self.terminal.show(overlay(80, True))
+                elif case == "process":
+                    command.return_value = ("sh", ["sh", "agy"])
+                elif case == "off":
+                    self.switch.unlink()
+                elif case == "disabled":
+                    self.gate.stop_enabled = False
+                elif case == "transcript":
+                    self.transcript.write_text("{}\n")
+                elif case == "lock":
+                    self.enterContext(self.gate.lock())
+                elif case == "generation":
+                    self.gate.generation = "changed"
+                args = ("stop", "!" + value[1:], view["generation"])
+                if case == "exit":
+                    adapter.control(*args)
+                    self.assertEqual(opened.call_args.args, (self.gate.owner_pid,))
+                    with self.assertRaises(ValueError):
+                        adapter.control(*args)
+                else:
+                    with self.assertRaises(MessageError):
+                        adapter.control(*args)
+                if case in ("exit", "timeout"):
+                    send.assert_called_once_with(poll.register.call_args.args[0], signal.SIGTERM)
+                else:
+                    self.assertFalse(send.called)
+                self.assertFalse(self.terminal.keys)

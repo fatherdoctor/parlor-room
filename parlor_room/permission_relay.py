@@ -234,7 +234,8 @@ class InnerProducer:
 
     def carry(self, relay, resolve):
         try:
-            word = self.answer(resolve["request"], resolve["choice"])
+            args = (resolve["values"],) if "values" in resolve else ()
+            word = self.answer(resolve["request"], resolve["choice"], *args)
         except Exception:  # Whatever failed: nobody knows how far it came.
             word = UNCERTAIN
         with relay.lock:
@@ -444,7 +445,8 @@ class PermissionRelay:
     def put(self, connection, message, request):
         """Open a request, or give an open one its new content."""
         content = read_content(message)
-        if content is not None and "kind" in content and isinstance(connection, InnerProducer):
+        if (content is not None and "kind" in content and isinstance(connection, InnerProducer)
+                and (content["kind"] != "question" or content["context"]["Tool"] != "agy Question")):
             content = None
         on = self.gate.status_switch()
         with self.lock:
