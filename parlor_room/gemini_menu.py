@@ -24,6 +24,8 @@ VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)+")
 
 RULE = "─"
 MAX_MODEL_FOOTER_CELLS = 60
+# What the footer of every menu ends with while a background task runs.
+TASKS_PART = re.compile(r" · [1-9][0-9]* task\(s\) · /tasks\Z")
 NUMBERED_START = re.compile(r"(?:> )?\d+\. ")
 # The CLI breaks a long row at a blank, at least this many columns before the edge of the pane.
 WRAP_MARGIN = 4
@@ -131,10 +133,10 @@ def fingerprint(menu, *, pane, version, columns, height):
 
 
 def footer_fits(row, left, columns, listed):
-    """Check the cancel hint and the model and effort at the opposite edge."""
+    """Check the cancel hint and the model and effort at the opposite edge. The count of background tasks can follow."""
     if not row.startswith(left + "  ") or cells(row) != columns:
         return False
-    right = row[len(left):].lstrip(" ")
+    right = TASKS_PART.sub("", row[len(left):].lstrip(" "))
     name, separator, effort = right.partition(" · ")
     # Two blanks inside the name mean that another part stands between the hint and the model.
     return (bool(separator) and effort in EFFORTS and bool(name) and name == name.strip() and "  " not in name

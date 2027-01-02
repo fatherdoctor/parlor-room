@@ -78,6 +78,36 @@ class GeminiQuestions(unittest.TestCase):
                     adapter.decide(card["id"], "answer", {field["name"]: digit})
                 self.assertEqual(self.terminal.keys, [digit])
 
+    def test_permission_beside_a_background_task(self):
+        for width in ("80", "120"):
+            with self.subTest(width=width):
+                panel = menus.capture("01-four-menus-widths", "menus", "command", width)
+                footer = next(row for row in reversed(panel.rows) if row.strip())
+                hint = "esc to cancel"
+                right = footer.removeprefix(hint).strip() + " · 1 task(s) · /tasks"
+                adapter, view = self.view(menus.changed(panel, footer, hint + right.rjust(int(width) - len(hint))))
+                card, = view["pending"]
+                self.terminal.at_press["1"] = self.shows(menus.AFTER)
+                adapter.decide(card["id"], "allow")
+                self.assertEqual(self.terminal.keys, ["1"])
+
+    def test_without_a_relay_nothing_is_answered(self):
+        # Shared accounts have no relay. With Stop off too, a known menu is still not called unknown.
+        for panel, word in ((question(), None), (overlay(80), "unknown")):
+            with self.subTest(word=word):
+                self.fresh()
+                self.gate.permissions = self.gate.menu_answers = None
+                self.gate.stop_enabled = False
+                self.assertEqual(self.look(panel), [])
+                status = self.ask("status")
+                self.assertEqual(status.get("menu"), word)
+                self.assertFalse(status["ready"])
+                self.assertFalse(status["controls"]["stop"])
+                reply = self.ask("permission_answer", permission="0" * 32, choice="answer", values={"choice": "2"},
+                                 owner_generation=self.gate.generation)
+                self.assertFalse(reply["accepted"])
+                self.assertEqual(self.terminal.keys, [])
+
     def test_decline_skips_once(self):
         adapter, view = self.view(question())
         call = self.terminal.call

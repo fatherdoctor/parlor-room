@@ -466,8 +466,6 @@ def menu_status(gate, result):
         result["question"] = True
         return
     result.update(ready=False, menu="unknown")
-    if not callable(getattr(os, "pidfd_open", None)) or not callable(getattr(signal, "pidfd_send_signal", None)):
-        return
     try:
         # Stop is a write capability, independent of whether permission answers are configured.
         if answers is None:
@@ -482,6 +480,8 @@ def menu_status(gate, result):
                 return
             if answers.version not in PROCESS_STOP_RELEASES:
                 return
+        if not callable(getattr(os, "pidfd_open", None)) or not callable(getattr(signal, "pidfd_send_signal", None)):
+            return
         identity = menu_identity(gate)
         if not identity or getattr(gate, "ending", None) == identity[0]:
             return
