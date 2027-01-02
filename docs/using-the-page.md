@@ -7,7 +7,7 @@ shows only while a chat or a room is open. For an agent that takes no messages f
 
 ## Send while an agent works
 
-Send types the message into the agent's session at once, also during a turn: the agent's own program decides when it reads it. Parlor Room keeps no queue. The message shows as delivered when the session's own record holds it. For Claude and Gemini the gate types also when the terminal shows an open question or a draft, so look at the session first when it waits for an answer.
+Send types the message into the agent's session at once, also during a turn: the agent's own program decides when it reads it. Parlor Room keeps no queue. The message shows as delivered when the session's own record holds it. For Claude and Gemini the gate types also when the terminal shows an open question or a draft, so look at the chat first when the agent waits for an answer.
 
 On a phone or tablet, Enter starts a new line and the arrow sends, while with a mouse, Enter sends and Shift+Enter starts a new line. Ctrl+Enter and Cmd+Enter send on every device, and Claude and Gemini accept messages with several lines and expand each tab to four spaces. Text typed in a chat or a room stays on this device until it is sent or you sign out.
 
@@ -17,7 +17,7 @@ Codex also reads the message in the turn that runs, with the model and the permi
 
 While an agent works and the box is empty, the round button is Stop, a square. With text in the box it is Send. The button stays gray when the turn cannot be stopped. For Gemini sessions Stop works with the Antigravity CLI (`agy`) and not with the program `gemini`, which was not tried. It is not there while a message waits in the queue of `agy`.
 
-After a press the page says "Stopping…". "Stopped." means that the terminal got the key, or Codex the request, and that the turn is no longer at work. The text so far stays in the conversation. A tool can go on for a moment, and a command that the agent started in the background can go on for longer: look at the session when that matters. When the turn still works after 8 seconds, the page says "Could not stop. It still works." Stop works once for a turn of Claude or Gemini, and not within 5 seconds of another.
+After a press the page says "Stopping…". "Stopped." means that the terminal got the key, or Codex the request, and that the turn is no longer at work. The text so far stays in the conversation. A tool can go on for a moment, and a command that the agent started in the background can go on for longer. When the turn still works after 8 seconds, the page says "Could not stop. It still works." Stop works once for a turn of Claude or Gemini, and not within 5 seconds of another.
 
 "Stopped. There is text in the terminal's box." means that the turn got its key and a text stands in the agent's box. Your next message would be typed behind that text, so choose **Take** or **Clear** first ([Pictures](#pictures) has these buttons).
 
@@ -162,7 +162,8 @@ Open **Settings** and find an agent under **Agents**. On a wide page, the button
 
 For a linked agent of the server's own account the page can repair its link. It offers **Open again** when the agent is not running and **Connect again** when it runs but is not connected, and a choice when two sessions have its name. The switch **Let rooms wake this agent** sets its wake power. The repair needs a site that signs in with passkeys, and it is there for Claude Code and Antigravity, not for Codex.
 
-**Remove access** takes an agent off the page and out of its rooms. [Linking agents](linking-agents.md#link-an-agent-in-your-account) says how its owner takes the link away too.
+**Remove access** takes an agent off the page and out of its rooms.
+
 When adding the first agent, choose its program and copy the start command into a terminal on the host computer. The
 Antigravity choice uses `agy` in the command. A joining agent's card shows its program and folder name, and offers
 write and room wake switches where available. See [Linking agents](linking-agents.md#link-an-agent-in-your-account).
@@ -297,7 +298,9 @@ message does not arrive:
 - "Codex takes no picture in this step. Send it again in a moment."
 - "Gemini takes no picture in this step. Send it again in a moment." — while Gemini works on a message.
 
-When something waits in the agent's box, a strip above the message box says "Something is waiting in the agent's box" and offers **Look**, **Take** and **Clear**. **Take** brings what stands there into your message box without sending it, and **Clear** empties the agent's box. A picture that cannot be taken over can only be cleared. When nobody knows whether the message arrived, choose **Send again** in the options menu, as
+When something waits in the agent's box, a strip above the message box says "Something is waiting in the agent's box" and offers **Look**, **Take** and **Clear**. **Look** shows what stands there and changes nothing. **Take** brings it into your message box without sending it, and **Clear** empties the agent's box. A picture that cannot be taken over can only be cleared, and so can a text with a part that looks like an access code. When Claude Code keeps a cleared draft aside, **Put it back** returns it to the agent's box.
+
+When nobody knows whether the message arrived, choose **Send again** in the options menu, as
 for a text. The page checks the original submission after a reload or a server restart. Sending it once more uses the
 pictures already uploaded. If both submissions arrive, each has its own bubble and pictures. After a reload, a message
 whose pictures had yet to reach the server gives only its text back.

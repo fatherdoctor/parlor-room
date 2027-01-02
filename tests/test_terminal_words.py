@@ -22,16 +22,21 @@ from test_line_ceilings import js_pieces
 ROOT = Path(__file__).resolve().parent.parent
 COMMANDS = "(?:join|start-agent|permissions|key|leave|link)"
 # "console" alone is the name of the server's account in the guides, so it counts only as a place to go to.
+# The path of a file, such as `shell/app.css`, is no place.
 PLACE = re.compile(rf"""
-    (?<![\w./-])(?:terminal|shell)s?(?![\w-])
-    | \b(?:at|from|in|into|on|open|use|via)\s+(?:[\w'’]+\s+){{0,2}}consoles?(?![\w'’-])
-      (?!\s+(?:account|configuration|group|session|UID)\b)
+    (?<![\w./-])(?:terminal|shell)s?(?![\w-]|/[\w-]+\.)
+    | \b(?:(?:at|from|in|into|on|open|use|via)\s+(?:[\w'’]+\s+){{0,2}}
+      |(?:to|check|see|read|watch)\s+(?:the|a|your|its)\s+(?:\w+\s+)?)consoles?(?![\w'’-])
+      (?!\s+(?:account|configuration|group|operator|session|UID)\b)
     | \bhost\s+(?:computer|machine)s?\b
     | \b(?:at|from|into|on|to)\s+(?:the|its|your)\s+host\b
-    | \b(?:computer|machine|host)\s+(?:where|on\s+which|that|of)\s+(?:runs\s+)?Parlor\s+Room\b
-    | parlor-room[`"'”]?\s+[`"'“]?{COMMANDS}(?![\w-])
-    | \brun\s+(?:[\w`]+\s+){{0,3}}[`"'“]{COMMANDS}(?![\w-])
+    | \b(?:computer|machine|host)\s+(?:where|on\s+which|that|of|with|running|hosting)\s+
+      (?:you\s+)?(?:runs?\s+|hosts?\s+)?Parlor\s+Room\b
+    | parlor-room[`"'”]?\s+(?:connector\s+)?[`"'“]?{COMMANDS}(?![\w-])
+    | \b(?:run|use|type|enter|try|call)\s+(?:[\w`]+\s+){{0,3}}[`"'“]{COMMANDS}(?![\w-])
 """, re.X | re.I)
+# What only makes a word bold or slanted in a guide. The search leaves it out; the text of an entry keeps it.
+EMPHASIS = re.compile(r"\*|(?<!\w)_|_(?!\w)|</?(?:b|code|em|i|kbd|strong)>")
 
 WEB, VENDOR = "parlor_room/web/", "parlor_room/web/vendor/"
 # What these files print stands in the terminal where a person ran the command, and no answer of the server has it.
@@ -43,13 +48,13 @@ COMMAND_FILES = {
     "parlor_room/onboard/wizard.py", "parlor_room/remote/connector_cli.py", "parlor_room/room/cli.py",
     "parlor_room/room/cli_parts.py",
 }
-# Reference for those who build or administer a site. They describe and have no steps of a guide.
-REFERENCE = {"architecture.md", "configuration.md", "looks.md", "releasing.md", "screen-check.md", "security-model.md"}
+# Reference: these two describe how the program is built and what it checks, and have no steps of a guide.
+REFERENCE = {"architecture.md", "security-model.md"}
 
 SETUP = "It belongs to the first setup of the site, of an agent or of another computer, before the page can do it."
 GUARD = "It protects the site: a person proves at the computer itself what the page must not decide alone."
 CARE = "It keeps, updates, restores or removes the installation, which a page served by it cannot do."
-OWNER = "It is for an agent that the page cannot repair, such as one of another account."
+OWNER = "The page cannot repair this agent, so its owner sets up the link once more, as at the first setup."
 DIALOG = "Only the provider's own program shows all of this dialog, draft or plan."
 COMPARED = "Only programs compare this text, and the page shows other words or none."
 INNER = "This error never reaches a person: the server answers with a general word."
@@ -216,6 +221,21 @@ EXCEPTIONS = {
     ),
     WEB + "onboard/say-hello.js": ((FACT, "This is the same session as in your terminal."),),
     WEB + "room-feed/row.js": ((FACT, "Your messages here count as typed in each agent's terminal."),),
+    "README.md": (
+        (FACT, "You start an agent in a terminal, step away, and it finishes a turn or stops to wait for you."),
+        (FACT, "The room never types into a terminal itself."),
+        (GUARD, "`parlor-room key` is the way back from the terminal."),
+        (FACT, "[Linking agents]: live registration, the Codex endpoint and the terminal gate."),
+    ),
+    "docs/configuration.md": (
+        (SETUP, "Issue an enrollment code at the console terminal using `parlor-room host code CONFIG --host ID --provider PROVIDER`."),
+        (GUARD, "Keep enrollment links out of shell history and logs."),
+        (SETUP, "The owners pair the two sites at the terminal: one runs `parlor-room exchange invite CONFIG ROOM`, and the other `parlor-room exchange accept CONFIG ROOM` with that invitation."),
+    ),
+    "docs/screen-check.md": (
+        (FACT, "When `parlor-room permissions on` is set for the agent, the page shows the menu that was read, and the gate presses the number of the chosen row once."),
+        (FACT, "A list that is not found means no buttons: the question stays in the terminal."),
+    ),
     "docs/first-ten-minutes.md": (
         (SETUP, "Start Claude Code in a plain terminal in a work folder named Rivet."),
         (FACT, "Both switches are dim because Rivet runs in a plain terminal."),
@@ -230,8 +250,6 @@ EXCEPTIONS = {
         (SETUP, "For a new writable session, open a terminal in the work folder and run `parlor-room start-agent claude`."),
         (FACT, "An agent in a plain terminal is read-only."),
         (SETUP, "Choose a program and copy its start command into the terminal; Antigravity uses `agy` in that command."),
-        (GUARD, "For an account link, run `parlor-room leave` in the agent account."),
-        (GUARD, "For a configured session, remove its row from the host configuration and restart the server."),
         (SETUP, "`parlor-room join` starts a helper for an agent: a small program that brings the messages and wakes of the page to it."),
         (FACT, "An agent that can only be read, such as Claude Code in a plain terminal, has none."),
         (SETUP, "A small program in the background, until your account lingers and you run `join` again."),
@@ -278,18 +296,21 @@ EXCEPTIONS = {
         (FACT, "The thread must be loaded in the app-server, as it is while its terminal is open."),
     ),
     "docs/remote-hosts.md": (
+        (FACT, "A connector runs on the machine that owns the agent session and connects out to the console."),
+        (FACT, "`parlor-room connector leave FOLDER CHAT` drops one chat binding and asks the console to drop it too."),
+        (FACT, "The loop posts each chat to the console; a chat the console confirms is gone leaves the local record, and every other chat stays."),
         (SETUP, "parlor-room link FOLDER/registrations --provider claude --transcript PATH --pid PID --id ID"),
         (OWNER, "After a restart of the agent, run `link` again with the same `ID` and the new `PID`."),
         (SETUP, "Get a link at the console with `parlor-room host code CONFIG --host ID --provider PROVIDER --url https://CONSOLE_IP:PORT`."),
         (SETUP, "Look at `parlor-room connector status FOLDER` on the agent's computer and at `parlor-room host list CONFIG` at the console:"),
-        (OWNER, "If the chat is still listed, run `leave` again."),
+        (CARE, "If the chat is still listed, run `leave` again."),
         (FACT, "At the console terminal, `parlor-room host remove CONFIG ID` does the same."),
     ),
     "docs/room-runner.md": (
         (FACT, "A per-turn runner connects a stateless CLI agent (Claude Code, Codex CLI or Antigravity) to a room without a long-lived terminal session."),
         (SETUP, "If the shell does not find `parlor-room`, run `./parlor-room` in the checkout."),
         (SETUP, "On the console, run `parlor-room check CONFIG` and restart `parlor-room serve CONFIG`."),
-        (OWNER, "To end a running call from the host, stop the runner process."),
+        (CARE, "To end a running call from the host, stop the runner process."),
         (SETUP, "A service often has a shorter `PATH` than your shell, so set it where you start the runner."),
     ),
     "docs/room.md": (
@@ -361,7 +382,7 @@ EXCEPTIONS = {
         (CARE, "In a terminal with the setting, run `./parlor-room leave` once for each agent of the second copy, and end those agents."),
     ),
     "docs/using-the-page.md": (
-        (FACT, "For Claude and Gemini the gate types also when the terminal shows an open question or a draft, so look at the session first when it waits for an answer."),
+        (FACT, "For Claude and Gemini the gate types also when the terminal shows an open question or a draft, so look at the chat first when the agent waits for an answer."),
         (FACT, '"Stopped." means that the terminal got the key, or Codex the request, and that the turn is no longer at work.'),
         (FACT, "There is text in the terminal's box.\" means that the turn got its key and a text stands in the agent's box."),
         (FACT, 'In a Claude session Stop also stays on the button while Claude Code asks a question in the terminal: "Do you want to proceed?" for a command or a tool, the question for a new file or a web page, or a question of the agent itself.'),
@@ -384,7 +405,7 @@ EXCEPTIONS = {
 
 TAG = re.compile(r"""<(/?)([A-Za-z!/{][^\s>/]*)((?:"[^"]*"|'[^']*'|[^"'>])*)>""")
 ATTRIBUTE = re.compile(r"""=\s*(?:"([^"]*)"|'([^']*)')""")
-INLINE = {"a", "b", "code", "em", "i", "small", "span", "strong"}
+INLINE = {"a", "b", "code", "em", "i", "kbd", "samp", "small", "span", "strong"}
 CUT = "\0"
 
 
@@ -447,6 +468,8 @@ def folded(node):
     """`(text, the other nodes in it)` of a string, or None for any other node."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value, []
+    if isinstance(node, ast.Constant) and isinstance(node.value, bytes):
+        return node.value.decode("utf-8", "replace"), []
     if isinstance(node, ast.JoinedStr):
         return ("".join(part.value if isinstance(part, ast.Constant) else "{}" for part in node.values),
                 [part.value for part in node.values if isinstance(part, ast.FormattedValue)])
@@ -480,8 +503,9 @@ def guide_texts(source):
             texts.extend(re.split(r"(?<=[.!?])\s+", squash(re.sub(r"\]\([^)\s]*\)", "]", part))))
         block.clear()
 
-    for line in re.sub(r"<!--.*?-->", "", source, flags=re.S).splitlines():
-        text = line.strip()
+    # A command that goes on behind a backslash is one line, and the lines of a quote are one text.
+    for line in re.sub(r"<!--.*?-->|\\\n", " ", source, flags=re.S).splitlines():
+        text = re.sub(r"^(?:>\s*)+", "", line.strip())
         if text.startswith(("```", "~~~")):
             flush()
             fence = not fence
@@ -494,7 +518,7 @@ def guide_texts(source):
         elif text.startswith("#"):
             flush(text.lstrip("# "))
         else:
-            item = re.match(r"(?:[-*]|\d+\.)\s+", text)
+            item = re.match(r"(?:[-*+]|\d+[.)])\s+", text)
             if item:
                 flush()
             block.append(text[item.end():] if item else text)
@@ -507,13 +531,15 @@ READERS = {".js": script_texts, ".html": markup_texts, ".py": server_texts, ".md
 
 def directions(name, source):
     """How often each text of this file that names a terminal, the host computer or one of the commands stands there."""
-    return Counter(text for text in map(squash, READERS[Path(name).suffix](source)) if PLACE.search(text))
+    kind = Path(name).suffix
+    return Counter(text for text in map(squash, READERS[kind](source))
+                   if PLACE.search(text) or kind == ".md" and PLACE.search(EMPHASIS.sub("", text)))
 
 
 def sources():
     """`{name: text}` of the files that hold texts of the page or steps of a guide."""
     files = [*(ROOT / WEB).rglob("*.js"), *(ROOT / WEB).rglob("*.html"), *(ROOT / "parlor_room").rglob("*.py"),
-             *(path for path in (ROOT / "docs").glob("*.md") if path.name not in REFERENCE)]
+             ROOT / "README.md", *(path for path in (ROOT / "docs").glob("*.md") if path.name not in REFERENCE)]
     names = {path.relative_to(ROOT).as_posix(): path for path in files}
     return {name: path.read_text(encoding="utf-8") for name, path in names.items()
             if name not in COMMAND_FILES and not name.startswith(VENDOR)}
@@ -563,7 +589,15 @@ class TerminalWordTests(unittest.TestCase):
             ("a docstring and a comment", "a.py", f'"""{step}"""\n# {step}\n', []),
             ("a command in quotes", "a.md", 'First run "parlor-room\n  join" there.', ['First run "parlor-room join" there.']),
             ("the bare name of a command", "a.md", "Then run `join` again.", ["Then run `join` again."]),
+            ("the bare name after another verb", "a.md", "Then use `leave`.", ["Then use `leave`."]),
+            ("a command of a group", "a.md", "`parlor-room connector leave` ends it.", ["`parlor-room connector leave` ends it."]),
+            ("a command over two lines", "a.md", "```\nparlor-room \\\n  join\n```", ["parlor-room join"]),
+            ("a quote over two lines", "a.md", "> Go to the host\n> computer.", ["Go to the host computer."]),
+            ("bold words", "a.md", "Use the host **computer**.", ["Use the host **computer**."]),
+            ("the path of a file", "a.md", "Set it in `shell/app.css`.", []),
+            ("bytes of the server", "a.py", f'WORD = b"{step}"', [step]),
             ("a console", "a.md", "Open your console.", ["Open your console."]),
+            ("a console to look at", "a.md", "Check the console.", ["Check the console."]),
             ("another computer", "a.md", "Go to the machine where Parlor Room runs.",
              ["Go to the machine where Parlor Room runs."]),
             ("a cell", "a.md", f"| Gone | {step} |", [step]),

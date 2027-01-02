@@ -24,7 +24,7 @@ hand without `asks` keep their existing behavior.
 | `taken_back` | The agent is no longer allowed. Its row is under **Add another agent**, where you can allow it again. |
 | Gone | The link is absent. Link the agent as at the first setup above. |
 
-In **Settings**, find the agent under **Agents** and choose **Hide** to hide its row across the site. It stays linked and remains in its rooms. Under **Hidden from the list**, choose **Show** to restore it. **Remove access** instead withdraws permission, and the agent needs **Allow** again. That is enough to keep an agent out. Its owner can take the link away too. For an account link, run `parlor-room leave` in the agent account. For a live registration, run `parlor-room unlink FOLDER ID`. For a configured session, remove its row from the host configuration and restart the server.
+In **Settings**, find the agent under **Agents** and choose **Hide** to hide its row across the site. It stays linked and remains in its rooms. Under **Hidden from the list**, choose **Show** to restore it. **Remove access** instead withdraws permission, and the agent needs **Allow** again. That is enough to keep an agent out. [Link an agent live](#link-an-agent-live) says how its owner ends a registration made there, and the links of a whole site go when you [remove Parlor Room](setup-and-recovery.md#remove-parlor-room).
 
 Hiding alone does not remove the agent.
 
@@ -76,8 +76,8 @@ same distribution, leave it open, and run `parlor-room doctor`. It names the com
 
 After an update of Parlor Room, choose **Connect again** in **Settings** when the helper of an agent ended. For an agent
 that the page cannot repair, `parlor-room join` brings the helper back. If you ended a helper with `parlor-room leave`,
-check `parlor-room permissions status NAME` after rejoining and turn page answers back on yourself with `parlor-room permissions on NAME` if you use them. Run `parlor-room doctor`
-(or `parlor-room doctor CONFIG` for an explicit configuration file) to see whether the page and the helpers run.
+check `parlor-room permissions status NAME` after rejoining and turn page answers back on yourself with `parlor-room permissions on NAME` if you use them.
+[Get a newer version](setup-and-recovery.md#get-a-newer-version) has the check of the whole site after an update.
 
 ## Answer Claude Code's permission questions from the page
 
@@ -699,6 +699,9 @@ refused if it still does not fit.
 [Security model](security-model.md#pictures-of-a-one-to-one-chat) says who can read it.
 
 ## When a provider restarts
+
+For a Claude Code or Antigravity agent of the server's own account that the page can repair, choose **Open again** or
+**Connect again** in **Settings**. The rest of this part is for a session that its owner registered by hand.
 
 When the provider restarts, the owner restores the registered conversation and starts a fresh gate with the new pane PID. The page marks the old gate unavailable, reads the replacement registration on its next refresh, and discards the previous connection generation. It never resends a pending message.
 For a bound transcript, set `owner_process` to the registered provider PID and its Linux start ticks. The room withholds the old transcript if that process exits or the bound file disappears. Register the replacement process and transcript before the room reconnects.
