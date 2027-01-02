@@ -51,6 +51,7 @@ export function sendBlockReason(session, state, draft = "") {
   if (state.connection !== "connected") {
     if (state.connection === "connecting") return "Connecting…";
     if (state.connection === "stalled") return "No recent updates. Waiting for connection…";
+    if (state.connection === "limited") return "Too many windows are open. Close one to reconnect.";
     return "Connection lost. Reconnecting…";
   }
   const status = state.status === "Terminal status is slow." || state.status === "Provider is slow."

@@ -29,6 +29,7 @@ const MAX_MESSAGE = 8000;
 const CONNECTIONS = {
   connecting: "Connecting…", disconnected: "Connection lost. Reconnecting…",
   stalled: "No recent updates. Waiting for connection…",
+  limited: "Too many windows are open. Close one to reconnect.",
 };
 
 // The words of a reason the room gives for taking no messages now. Only a reason the page knows gets words of its own;
@@ -123,9 +124,14 @@ function MessageBar({ roomId, snapshot, members, mention, needed, field }) {
 }
 
 // In the place of the bar for a person who only reads. room-feed.css keeps its space to the edges of the page and below
-// it, so that the row of facts can take the space the room keeps below the box.
+// it, so that the row of facts can take the space the room keeps below the box. While the window limit holds this view
+// back, it says how to reconnect instead of "View only".
 const VIEW_ONLY = { color: "var(--muted)", textAlign: "center" };
-const ViewOnly = () => html`<p class="view-only" style=${VIEW_ONLY}>View only</p>`;
+const ViewOnly = ({ snapshot }) => {
+  const limited = snapshot?.connection === "limited";
+  return html`<p class="view-only" role=${limited ? "status" : undefined} style=${VIEW_ONLY}>${limited
+    ? CONNECTIONS.limited : "View only"}</p>`;
+};
 
 // --- The quiet row of facts ---
 
@@ -205,7 +211,7 @@ export function roomUnder({ writes, roomId, snapshot, members, mention, needed =
   return [writes
     ? html`<${MessageBar} roomId=${roomId} snapshot=${snapshot} members=${members} mention=${mention} needed=${needed}
       field=${field} />`
-    : html`<${ViewOnly} />`, html`<${RoomFacts} snapshot=${snapshot} members=${members} needed=${needed} />`];
+    : html`<${ViewOnly} snapshot=${snapshot} />`, html`<${RoomFacts} snapshot=${snapshot} members=${members} needed=${needed} />`];
 }
 
 // --- The view ---

@@ -70,6 +70,7 @@ function showWork() {
 
 export function sessionStatus(state, label) {
   if (state.connection === "connecting") return ["connecting", "Connecting…"];
+  if (state.connection === "limited") return ["offline", "Too many windows are open. Close one to reconnect."];
   if (state.connection === "disconnected") return ["offline", "Connection lost. Reconnecting…"];
   if (state.connection === "stalled") return ["offline", "No recent updates. Waiting for connection…"];
   // The words of parlor_room/sessions.py and of parlor_room/transcript.py for a read that did not come in time. The
