@@ -58,6 +58,7 @@ class RecordsTests(unittest.TestCase):
     def test_every_table_has_an_owner_among_the_modules_and_a_row_in_the_fixture(self):
         rows = {**FIXTURE["rows"], "exchange_local_removals": {"seq": 1, "why": "not_sent"}}
         rows["exchange_outbox"] = {**rows["exchange_outbox"], "gone_line": None, "gone_mac": None}
+        rows["exchange_seen"] = {**rows["exchange_seen"], "seen_epoch": None, "seen_n": None}
         self.assertEqual(set(rows), set(records.TABLES))
         for name, table in records.TABLES.items():
             with self.subTest(table=name):

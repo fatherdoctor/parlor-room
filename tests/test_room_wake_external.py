@@ -90,7 +90,8 @@ class ExternalCase(WakeCase):
             stored = pipeline.external_post(self.gates, tx, ctx)
             tx.execute(f"CREATE TABLE IF NOT EXISTS {SEEN_TABLE} ({', '.join(SEEN_COLUMNS)})")
             seen = dict(fakes.FIXTURE["rows"][SEEN_TABLE], pair=self.pairing().record()["pair"],
-                        seq=stored.seq, n=self.count, sent=self.now, taken_at=self.now)
+                        seq=stored.seq, n=self.count, sent=self.now, taken_at=self.now,
+                        seen_epoch=None, seen_n=None)
             tx.execute(f"INSERT INTO {SEEN_TABLE} VALUES ({', '.join('?' for _ in SEEN_COLUMNS)})",
                        tuple(seen[column] for column in SEEN_COLUMNS))
         pipeline.external_wake(self.gates, ctx, stored)

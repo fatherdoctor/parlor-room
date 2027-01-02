@@ -4,12 +4,16 @@ One table per promise, with the like cases together. Every site, member and text
 value is made at run time, and every folder is a temporary one. Nothing here reaches a host.
 """
 
+import json
+import secrets
 import unittest
 
-from parlor_room.exchange import records, receipts
+from parlor_room.exchange import outbox, records, receipts
+from parlor_room.room import api as room_api, catalog
 
 import exchange_fakes as fakes
 from exchange_fakes import FIXTURE, ROOM
+from test_exchange_api import ApiCase, call
 
 
 def says(through, listed_from, named=()):
@@ -268,6 +272,28 @@ class ReceiptOutTests(unittest.TestCase):
         made = self.south.outbox.add("message")
         receipts.apply([made], says((1, 1), (1, 1), [(1, 1, "newer_word")]))
         self.assertEqual((made["state"], made["why"]), ("not_taken", None))
+
+
+class CrossingSnapshotTests(ApiCase):
+    def test_room_snapshot_marks_replies_that_crossed(self):
+        catalog.open_catalog(self.settings)
+        self.addCleanup(catalog.close_catalog)
+        self.ready()
+        first, last = self.local(), self.local()
+        events = room_api.ROUTES["GET", "/api/room/events"].handler
+        cases = ((first["n"] - 1, 2), (first["n"], 1), (last["n"], 0))
+        replies = []
+        for n, (seen, _) in enumerate(cases, start=3):
+            through = (last["epoch"], seen)
+            outbox.mark_published(ROOM, through, None, pair=self.site.pair)
+            replies.append(self.offer(n, "message", sender=self.sender, msg_id=secrets.token_hex(16),
+                                      kind="message", body="A reply", seen=dict(epoch=through[0], n=seen)))
+        for reply in replies:
+            self.take(reply)
+        stream = call(events, role="viewer", settings=self.settings)
+        external = json.loads(next(stream.snapshots))["exchange"]["external"]
+        self.assertEqual({row["origin_n"]: row["crossed"] for row in external.values()},
+                         {n: count for n, (_, count) in enumerate(cases, start=3)})
 
 
 class CrossedTests(unittest.TestCase):
