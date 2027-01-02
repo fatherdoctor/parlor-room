@@ -51,6 +51,9 @@ const load = name => import(pathToFileURL(path.join(web, name)).href);
       ["other chat", drawnRow({ ...entry, summary }, undefined, false)]]) {
       assert.equal(row.dot, kind, `${name}: dot of the ${place} in the list`);
       assert.equal(warns.test(row.word), warned, `${name}: the ${place} in the list says ${row.word}`);
+      // A turn and an approval have the same color of dot, so only the word tells them apart.
+      if (kind === "approval") assert.match(row.word, /approval/i, `${name}: the ${place} in the list`);
+      if (kind === "working") assert.match(row.word, /working/i, `${name}: the ${place} in the list`);
     }
     setSessionStatus(...sessionStatus(state, entry.label));
     assert.equal(part("status-dot").dataset.state, kind, `${name}: dot of the top bar`);
