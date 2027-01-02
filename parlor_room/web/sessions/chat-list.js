@@ -26,6 +26,11 @@ function statusWord([kind, text]) {
   if (kind === "connecting" && text === "Waiting for remote session") return text;
   if (kind === "offline" && text.includes("did not come back")) return "Did not come back";
   if (kind === "offline" && text === "Not connected") return text;
+  // The agent still takes messages, so "Unreachable" would be wrong. A turn or an approval keeps its own word first: the
+  // two have the same color of dot.
+  if (text.startsWith("This Codex version is not supported yet.")) {
+    return kind === "offline" ? "Version not supported" : `${chatStatusLabels[kind]} · Version not supported`;
+  }
   return chatStatusLabels[kind];
 }
 
