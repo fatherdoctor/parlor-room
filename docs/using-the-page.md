@@ -393,8 +393,8 @@ ask ends if the hours do not open in time.
 A shared room opens whether or not its two sites are paired. Until one owner runs `parlor-room exchange invite`, the line
 above the chat says "This room is not paired yet. Run parlor-room exchange invite at the terminal, then come back here.",
 and the **Exchange** entry of the room's menu names the same command in its own words: "The pairing of this room is not
-started yet. Run parlor-room exchange invite at the terminal, then look again here." A line that a blocked push stopped
-says what frees the link: the carrier tries that push again and blocks it again while those bytes stay on the branch, so
+started yet. Run parlor-room exchange invite at the terminal, then look again here." An owner also reads there which
+repository the room will use. When a blocked push stopped the link, the line above the chat says what frees it: the carrier tries that push again and blocks it again while those bytes stay on the branch, so
 that message has to leave the room.
 
 The feed shows the messages in the order of the room. A date line stands before the first message of each day in your

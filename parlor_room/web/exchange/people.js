@@ -5,7 +5,7 @@
 // GET /api/exchange/status?room=   {exchange, carrier}, and for an owner alone {revision, pending_confirm, repository}
 // GET /api/exchange/members?room=  {pair, local, outside, takes, roster_refusal}
 // The first answers for a room whose pairing has not started with the state `unpaired` (the word of UNPAIRED in
-// exchange/api.py) and no pair, and the second with a null pair and two empty rosters: the room still opens, and the
+// exchange/api.py), no pair and a null revision, and the second with a null pair and two empty rosters: the room still opens, and the
 // line below names the command that starts the pairing in its own words (exchange/status.js PAIR_COMMAND).
 // POST /api/exchange/confirm       {room, pair, revision}
 // POST /api/exchange/asks          {room, member_id, on, revision}
@@ -249,7 +249,7 @@ function People({ room }) {
 
   return html`
     <div class="people exchange-people" ref=${root} tabindex="-1">
-      ${owner && status.repository ? html`<p class="dialog-note">Repository: ${status.repository}</p>` : null}
+      ${status?.repository ?html`<p class="dialog-note">Repository: ${status.repository}</p>` : null}
       ${linkText ? html`<p>${linkText}</p>` : null}
       ${link?.state === UNPAIRED ? html`
         <p>The pairing of this room is not started yet. Run ${PAIR_COMMAND} at the terminal, then look again here.</p>

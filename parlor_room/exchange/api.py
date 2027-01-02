@@ -11,7 +11,7 @@ What this file holds — the five routes of the table, and `start_pass` beside t
 
     status           the `exchange` key of the snapshot and the carrier, and for an owner only the revision,
                      the open confirmation with its check digits (section 3.12) and the name of the repository.
-                     A room whose pairing has not started gets the state `unpaired` and no revision
+                     A room whose pairing has not started gets the state `unpaired` and a null revision
     cut              the cut of section 3.11, with the cancellation of the open `external` triggers
     purge-external   the removal of this site's local copies of external messages; it sends nothing
     hold             the owner's choice for a held stream or a stopped carrier (sections 3.6 and 3.10)
@@ -191,9 +191,12 @@ def status(request):
         return _error("no_exchange")
     try:
         if unpaired(site):
-            # No key file stands, so `snapshot` has no record to read. No pass ran, and there is no revision to write
-            # with and no confirmation open, so every role gets the same two keys.
-            return Response(200, {"exchange": unpaired_key(site), "carrier": unpaired_carrier()})
+            # No key file stands, so `snapshot` has no record to read. There is no revision to write with and no
+            # confirmation open. An owner still reads which repository the room will use.
+            answer = {"exchange": unpaired_key(site), "carrier": unpaired_carrier()}
+            if _owner(request):
+                answer.update(revision=None, pending_confirm=None, repository=repository(site.exchange.repository))
+            return Response(200, answer)
         with site._writer() as (tx, record):
             answer = {"exchange": snapshot(tx, record, site.reports), "carrier": carrier(site)}
             if _owner(request):

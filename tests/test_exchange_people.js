@@ -189,6 +189,38 @@ test("the window goes from the repository to the end of the link, with no text a
   });
 });
 
+test("a room without a pairing says the next step, a failed read offers another try, and an invitation waits", async () => {
+  const refused = { refused: 503, error: "exchange_unavailable" };
+  // The answer of exchange/api.py before the first invitation: every field of the snapshot, with no partner.
+  const unpaired = (owner = true) => ({
+    status: {
+      exchange: { pair: null, state: "unpaired", site_slug: "north", partner: null, link: null, link_reason: null,
+        rewrite_supported: null, last_in: null, last_out: null, held: null, external: {}, outbound: {},
+        not_taken_here: {}, removed: [] },
+      carrier: { fetch: null, push: null, rewrite_supported: null, habit_broken: false },
+      ...(owner && { revision: null, pending_confirm: null, repository: "both/record" }),
+    },
+    members: { pair: null, local: [], outside: [], takes: null, roster_refusal: null },
+  });
+  const step = /parlor-room exchange invite/;
+  const failure = /Could not load the exchange of this room/;
+  const waiting = /Waiting for the other site/;
+  for (const [what, site, said, buttons, repository] of [
+    ["no pairing", unpaired(), step, [], 1],
+    ["no pairing, for a viewer", unpaired(false), step, [], 0],
+    ["a failed read", { status: refused, members: refused }, failure, ["Try again"], 0],
+    ["a pairing that waits", siteOf({ state: "invited", link: "pending" }), waiting, null, 1]]) {
+    await withPeople(site, async ({ part, button }) => {
+      await part.locator("p").filter({ hasText: said }).waitFor();
+      const words = await part.textContent();
+      for (const other of [step, failure, waiting]) assert.equal(other.test(words), other === said, `${what}: ${other}`);
+      if (buttons) assert.deepEqual(await part.locator("button").allTextContents(), buttons, what);
+      else assert.equal(await button("Try again").count(), 0, what);
+      assert.equal(await part.getByText("Repository: both/record").count(), repository, what);
+    });
+  }
+});
+
 test("the cut asks first, goes once at a double press, says its refusal, and leaves the removal alone", async () => {
   const site = siteOf();
   let refused = { status: 409, json: { error: "stale_revision" } };

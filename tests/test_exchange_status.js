@@ -291,7 +291,28 @@ test("the habit stop shows its banner and Clear the stop; a blocked push shows i
   assert.equal(button(other.host, "Clear the stop"), undefined);
   assert.equal(button(other.host, "Fetch again"), undefined);
   assert.equal(button(other.host, "Skip"), undefined);
+  // The step that frees the link, which tests/test_exchange_blocked_push.py proves. A viewer reads it too.
+  assert.match(other.host.textContent, /Remove that message/);
   await other.end();
+  const seen = await start(viewer, answers({ snapshot: blocked }), blocked);
+  assert.match(seen.host.textContent, /Remove that message/);
+  await seen.end();
+});
+
+test("the bar of a room without a pairing names the command that starts it, and asks and offers nothing", async () => {
+  const unpaired = { ...fixture.snapshot, pair: null, state: "unpaired", partner: null, link: null, link_reason: null,
+    held: null, external: {}, outbound: {} };
+  for (const person of [viewer, owner]) {
+    const page = await start(person, answers({ snapshot: unpaired }), unpaired);
+    assert.match(page.host.textContent, /parlor-room exchange invite/, person.role);
+    assert.deepEqual(page.host.all(node => node.localName === "button"), [], person.role);
+    assert.deepEqual(page.asked, [], person.role);
+    // The pairing is there: the line goes.
+    page.draw(fixture.snapshot);
+    await settle();
+    assert.equal(page.host.firstChild, null, person.role);
+    await page.end();
+  }
 });
 
 test("the cut asks once, says that the link is cut off, and keeps the removal after it", async () => {
