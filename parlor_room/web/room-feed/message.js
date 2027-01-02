@@ -31,21 +31,38 @@ const NOT_SENT = new Map([
   ["unsupported", "The other side needs a newer Parlor."],
   ["not_confirmed", "The other side has not confirmed you yet."],
 ]);
+const NOT_TAKEN = new Map([
+  ["rate", "over their limit"],
+  ["paused", "paused there"],
+  ["muted", "muted there"],
+  ["window", "outside their hours"],
+  ["late", "too late"],
+  ["unknown_member", "not confirmed there"],
+  ["shape", "invalid message format"],
+  ["unknown_type", "message type not recognized there"],
+  ["unknown_kind", "message kind not recognized there"],
+  ["skipped", "skipped there"],
+]);
 const STAYED = "It stayed here.";
 const CHECK_STOPPED = "The secret check cannot run. It goes out by itself when that is repaired.";
 const ON_ITS_WAY = { delivery: "sent", sign: false };
 
-// What one `outbound` entry of the snapshot, {state, why?}, says at its message: the mark for the Receipt, or `reason` when it
-// was not sent. `edit` says that the text can go out again as a new message. Null when the entry says nothing.
+// What one `outbound` entry of the snapshot, {state, why?}, says at its message: a receipt mark, a status note,
+// or a reason for the menu when it was not sent. `edit` says that the text can go out again as a new message.
+// Null when the entry says nothing.
 function crossingOf(entry) {
   const { state, why } = record(entry);
   switch (state) {
     case "taken":
       return { delivery: "delivered", sign: true };
     case "published":
-    case "unconfirmed":
-    case "not_taken":
       return { delivery: "sent", sign: true };
+    case "unconfirmed":
+      return { note: "Not confirmed" };
+    case "not_taken": {
+      const refusal = NOT_TAKEN.get(why);
+      return { note: refusal ? `Not taken: ${refusal}` : "Not taken" };
+    }
     case "queued":
       return ON_ITS_WAY;
     case "waiting":
@@ -370,6 +387,7 @@ function LocalMessage({ item, post, feed, follows, continuation, members, snapsh
       <${Copy} drawn=${drawn} codeBars=${sender.role === "agent"} />
       ${kind === "notice" && html`<${Time} stamp=${item.timestamp} />`}
       <${Reference} item=${item} links=${snapshot.room?.links} />
+      ${(mine || item.role === "assistant" && administers) && crossing?.note && html`<p class="exchange-note" role="status">${crossing.note}</p>`}
       ${hereOnly && html`<p class="exchange-note">Removed here only</p>`}
       ${image && html`<${MessageImage} item=${item} image=${image} roomId=${roomId} senderName=${sender.name} />`}
       ${isLong(source) && html`<button type="button" class="fold quiet" aria-expanded=${String(!folded)}

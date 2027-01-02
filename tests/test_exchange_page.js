@@ -229,7 +229,7 @@ test("the menu entry opens the people of the open shared room, and a private roo
   assert.deepEqual(asked, ["/api/exchange/status", "/api/exchange/members"], "the people of that room are read");
 });
 
-test("an own message in a shared room has the open mark, and no sentence stands in a bubble", async () => {
+test("an own message in a shared room shows its mark, its refusal note, or nothing", async () => {
   const { setMe } = await load("core/me.js");
   const { html, render } = await load("vendor/preact-htm.js");
   const { Message } = await load("room-feed/message.js");
@@ -238,20 +238,25 @@ test("an own message in a shared room has the open mark, and no sentence stands 
   const feed = { people: {}, images: {} };
   const own = { id: "0".repeat(32), role: "user", sender_id: "kite", text: "A line of this site.",
     timestamp: 1797724790 };
-  // One table: one row of the feed, and the words of its mark. The state of an own message comes from the `outbound` key
-  // of the snapshot by its sequence (design 3.10); tests/test_exchange_state_words.js has every state. No sentence of
-  // the exchange stands in the bubble of an own message, crossed or not.
+  // One table: one own row of the feed, its mark, and any note in the bubble. The state of an own message comes from
+  // the `outbound` key of the snapshot by its sequence (design 3.10); tests/test_exchange_state_words.js has every state.
   const rows = [
-    ["an own message that was published", { ...own, seq: 417 }, ["Sent"]],
-    ["an own message that was not taken over their limit", { ...own, seq: 415 }, ["Sent"]],
-    ["an own message the snapshot holds no row of", { ...own, seq: 419 }, []],
+    ["an own message that was published", { ...own, seq: 417 }, ["Sent"], null],
+    ["an own message that was not taken over their limit", { ...own, seq: 415 }, [], /^not taken.*limit/i],
+    ["an own message the snapshot holds no row of", { ...own, seq: 419 }, [], null],
   ];
-  for (const [step, item, words] of rows) {
+  for (const [step, item, words, note] of rows) {
     const host = place();
     render(html`<${Message} item=${item} members=${[]} snapshot=${snapshot} roomId=${ROOM} feed=${feed}
       follows=${false} continuation=${false} direct=${false} opens=${() => false} />`, host);
     await settle();
-    assert.deepEqual(notes(host), [], step);
+    const shown = notes(host);
+    if (note) {
+      assert.equal(shown.length, 1, step);
+      assert.match(shown[0], note, step);
+    } else {
+      assert.deepEqual(shown, [], step);
+    }
     assert.deepEqual(host.all(node => node.getAttribute("class") === "receipt").map(node => node.textContent), words, step);
   }
 });
