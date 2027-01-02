@@ -152,11 +152,14 @@ class StatusTests(ApiCase):
             return (("status", self.status()), ("events", json.loads(next(stream.snapshots))["exchange"]))
 
         self.ready()
+        prior = self.local()
+        outbox.mark_published(ROOM, (prior["epoch"], prior["n"]), None, pair=self.site.pair)
         first = self.incoming()
         self.take(first)
         older = self.messages()[-1]["seq"]
         mark = self.status()["external"][str(older)]
         self.assertEqual((mark["sender_site"], mark["origin_n"]), ("south", 3))
+        self.assertEqual(mark["crossed"], 1)
         self.local()
         self.assertEqual(self.write(api.cut).code, 200)
         self.other = keys.Keys(self.site.keys.file.path.parent / "third", ROOM, "west", "Juniper")
@@ -183,7 +186,7 @@ class StatusTests(ApiCase):
                 with self.subTest(route=route, removed=removed):
                     self.assertEqual({seq: (row["sender_site"], row["origin_n"], row["crossed"])
                                       for seq, row in shown["external"].items()},
-                                     {str(older): ("south", 3, 0), str(newer): ("west", 3, 1)})
+                                     {str(older): ("south", 3, 1), str(newer): ("west", 3, 1)})
                     self.assertEqual(shown["external"][str(older)], mark)
                     self.assertEqual(shown["partner"]["slug"], "west")
                     self.assertEqual(shown["outbound"], {str(own["seq"]): {"state": "published"}})

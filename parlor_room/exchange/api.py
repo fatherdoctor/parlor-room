@@ -113,11 +113,12 @@ def snapshot(tx, record, reports):
     """Both routes hold the room writer and pairing lock through commit, including receipt changes.
 
     The marks and the removals belong to the messages of the room, so they are read for all pairings (section
-    3.4). The crossing count compares positions within the current pair.
+    3.4). Each crossing count compares positions within its original pair.
     Why the secret check could not run is what the last pass of the running exchange found."""
     pair, origin, site = record["pair"], record["partner"], running(tx.room.id)
-    rows = [dict(row) for row in tx.execute(
-        "SELECT epoch,n,type,seq,state,why,published_at FROM exchange_outbox WHERE pair=?", (pair,))]
+    all_rows = [dict(row) for row in tx.execute(
+        "SELECT pair,epoch,n,type,seq,state,why,published_at FROM exchange_outbox")]
+    rows = [row for row in all_rows if row["pair"] == pair]
     for moved in receipts.unconfirmed(rows, tx.now):
         tx.execute("UPDATE exchange_outbox SET state=? WHERE pair=? AND epoch=? AND n=?",
                    (moved["state"], pair, moved["epoch"], moved["n"]))
@@ -127,14 +128,20 @@ def snapshot(tx, record, reports):
         WHERE rowid IN (SELECT MIN(rowid) FROM exchange_seen WHERE seq IS NOT NULL GROUP BY seq)
     """).fetchall()
     crossings = {row["seq"]: records.Position(row["seen_epoch"], row["seen_n"]) for row in seen
-                 if row["pair"] == pair and row["seen_epoch"] is not None and row["seen_n"] is not None}
+                 if row["seen_epoch"] is not None and row["seen_n"] is not None}
     streams = tx.execute("SELECT * FROM exchange_streams WHERE pair=? AND origin=? ORDER BY epoch", (pair, origin))
     removed = tx.execute("SELECT DISTINCT seq FROM exchange_deleted ORDER BY seq")
     unsent = outbox.local_outbound(tx, pair, record, site.unchecked if site else None)
     partner = dict(site=origin, slug=record["partner_slug"], label=record["partner_label"])
-    return receipts.snapshot(seen, streams, rows, border.counts(tx), reports, tx.now, pair=pair,
-                             state=record["state"], site_slug=record["site_slug"], partner=partner,
-                             removed=removed, crossings=crossings, unsent=unsent)
+    result = receipts.snapshot(seen, streams, rows, border.counts(tx), reports, tx.now, pair=pair,
+                               state=record["state"], site_slug=record["site_slug"], partner=partner,
+                               removed=removed, crossings=crossings, unsent=unsent)
+    for row in seen:
+        if row["pair"] != pair and row["seq"] in crossings:
+            original = (out for out in all_rows if out["pair"] == row["pair"])
+            result["external"][str(row["seq"])]["crossed"] = receipts.crossed(
+                crossings[row["seq"]], original, row["taken_at"])
+    return result
 
 
 def repository(address):
