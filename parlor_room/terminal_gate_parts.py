@@ -84,6 +84,17 @@ def rows_condition(rows, places):
     return parts[0] if len(parts[0].encode()) <= MAX_CONDITION else None
 
 
+def menu_places(menu):
+    """The rows of a `gemini_menu.Menu` that tmux compares before the page gets a card and again before a number."""
+    places = [*menu.places, *(menu.numbered[number] for number in (menu.allow, menu.deny) if number in menu.numbered)]
+    if menu.header in menu.above:
+        # `rows_condition` can name only the first of equal rows, and a declined menu leaves its header higher on the
+        # screen. The rule under the header then fixes the start of this menu.
+        header = len(menu.above) + menu.rows.index(menu.header)
+        places = [header + 1 if place == header else place for place in places]
+    return tuple(dict.fromkeys(places))
+
+
 def box_rows_condition(rows, places):
     """Match readable rows at their original positions without interpreting draft text as a tmux format."""
     parts = []

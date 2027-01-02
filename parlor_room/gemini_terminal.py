@@ -56,6 +56,7 @@ from .permission_relay import APPLIED, GONE, UNCERTAIN, VERBS as PERMISSION_VERB
 from .pictures import owner_sweeps
 from .snapshot import session_context
 from .terminal_gate import AgentEnded, DeliveryUnconfirmed
+from .terminal_gate_parts import menu_places
 from .terminal_owner import RegisteredGate, read_registration
 from .terminal_readiness import is_rule_line, picture_box, plain_rows, queued_messages
 from .transcript import (
@@ -121,18 +122,6 @@ class ShownMenu:
     menu: Menu
     size: tuple
     look: tuple  # the look that the places of the menu count in
-
-    @property
-    def compared_places(self):
-        """The rows that tmux compares before the page gets a card and again before a number."""
-        menu = self.menu
-        places = [*menu.places, *(menu.numbered[number] for number in (menu.allow, menu.deny) if number in menu.numbered)]
-        if menu.header in menu.above:
-            # tmux can name only the first of equal rows, and a declined menu leaves its header higher on the screen.
-            # The rule under the header then fixes the start of this menu.
-            header = len(menu.above) + menu.rows.index(menu.header)
-            places = [header + 1 if place == header else place for place in places]
-        return tuple(dict.fromkeys(places))
 
 
 class MenuAnswers:
@@ -283,7 +272,7 @@ class MenuAnswers:
             return False
         state = self.state()
         return state is not None and self.gate.menu_stands(
-            state, shown.size, shown.compared_places, look=shown.look)
+            state, shown.size, menu_places(menu), look=shown.look)
 
     @staticmethod
     def content(menu):
@@ -387,7 +376,7 @@ class MenuAnswers:
         self.sent, self.blocked = (request, number), True
         if number is None:
             # Escape skips only this complete single-choice menu. Never use the turn Stop path.
-            condition = gate.menu_condition(state, shown.size, shown.compared_places, look=shown.look)
+            condition = gate.menu_condition(state, shown.size, menu_places(menu), look=shown.look)
             if condition is None:
                 pressed = "stale"
             else:
@@ -397,7 +386,7 @@ class MenuAnswers:
                 pressed = result.decode()
         else:
             gate.digit_left = self.box if left is None else left
-            pressed = gate.press_number(state, shown.size, shown.compared_places, menu.numbered[number], number,
+            pressed = gate.press_number(state, shown.size, menu_places(menu), menu.numbered[number], number,
                                         time.monotonic() + self.press_seconds, look=shown.look)
         if pressed == "stale":
             self.sent, self.blocked, gate.digit_left = None, False, left
