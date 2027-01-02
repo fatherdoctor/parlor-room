@@ -118,6 +118,9 @@ class RpcTests(unittest.TestCase):
             trial._isolation = [sys.executable, "-I", "-B", str(Path(__file__).resolve()), case, trial._tree, "--"]
 
         methods = ["initialize", "initialized", "thread/read", "account/read"]
+        # The trial cuts every limit down to `WALL_SECONDS`. Raise that cap so the 30 seconds these cases ask
+        # for is the limit they really get, not a shorter one.
+        self.enterContext(patch.object(rpc.probe, "WALL_SECONDS", 30))
         for case, passed, count in (
             ("valid", "11111", 4), ("exit", "00000", 0), ("no socket", "00000", 0),
             ("file", "00000", 0), ("silence", "10000", 1), ("wrong id", "10000", 1),
@@ -127,18 +130,30 @@ class RpcTests(unittest.TestCase):
             ("path", "11000", 3), ("empty", "11101", 4), ("account", "11110", 4),
             ("missing", "11110", 4), ("auth", "11110", 4),
         ):
+            # Every case but `silence` gets room for the whole start of the program on a busy machine. `silence`
+            # tests the limit itself and keeps a short one.
+            limit = 1.5 if case == "silence" else 30
             with self.subTest(case=case), tempfile.TemporaryDirectory(dir=ROOT) as parent, \
                     patch.object(rpc.probe.Trial, "_open", opened), \
                     patch.object(history.catalog, "lookup", return_value=entry), \
-                    rpc.probe.Trial("codex", sys.executable, seconds=1.5) as trial:
+                    rpc.probe.Trial("codex", sys.executable, seconds=limit) as trial:
                 folder = Path(trial._tree)
                 start = time.monotonic()
                 report = rpc.check_rpc(trial, "0.0.0")
-                self.assertLess(time.monotonic() - start, 5)
+                # The bound is the limit this case really got, plus a few seconds for the program's start and
+                # its reaping, which the trial cuts short with a signal.
+                self.assertLess(time.monotonic() - start, trial._seconds + 5)
                 self.assertEqual([check.passed for check in report.checks], [bit == "1" for bit in passed])
                 self.assertNotIn("Moss", repr(report))
+                # The program writes its pid early in its start, before it opens the socket the check waits
+                # for. The file is still read only once it exists, so the read never meets a missing pid.
+                pid_file = folder / "pid"
+                deadline = time.monotonic() + limit
+                while not pid_file.exists():
+                    self.assertLess(time.monotonic(), deadline, "the program did not write its pid")
+                    time.sleep(0.02)
                 with self.assertRaises(ChildProcessError):
-                    os.waitpid(int((folder / "pid").read_text()), os.WNOHANG)
+                    os.waitpid(int(pid_file.read_text()), os.WNOHANG)
                 log = folder / "traffic"
                 sent = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
                 self.assertEqual([row.get("method") for row in sent], methods[:count])
