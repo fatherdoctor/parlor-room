@@ -93,7 +93,7 @@ class ClaudeBoxTests(ClaudeGateFixture, unittest.TestCase):
         self.log = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
         self.enterContext(patch.object(audit, "_STRICT_FIELDS", True))
         # A box that cannot be read is waited for this long.
-        self.enterContext(patch("parlor_room.claude_terminal.TEXT_WAIT", 0.1))
+        self.enterContext(patch("parlor_room.claude_terminal_parts.TEXT_WAIT", 0.1))
 
     def ask(self, verb, mark, uid=None):
         request = {"type": verb, "mark": mark, "transcript": self.identity(),

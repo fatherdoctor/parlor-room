@@ -18,6 +18,7 @@ from .messages import TERMINAL_MULTILINE, MessageError, display_text, typed_text
 from .snapshot import (SHORTENED, DecisionRefused, Snapshot, file_changes, line_count, session_context, shown_answer,
                        transcript_detail)
 from .terminal_gate_more import CLAUDE_MENU_STATUS, terminal_status
+from .terminal_gate_parts import BOX_SECONDS, BOX_VERBS, MAX_BOX_REPLY, gate_reply
 from .transcript_file import HISTORY_SECONDS, event_id, open_transcript
 from .transcript_more import (
     CODEX_FORMAT, CODEX_VERSION, GEMINI_PERMISSION_CHOICES, MARK, MAX_ANSWERED_LINES, MAX_ANSWERED_TEXT, MAX_EVENTS,
@@ -74,11 +75,6 @@ STOP_REFUSALS = {
     "unknown": "Could not stop: the terminal could not be checked.",
     "unconfirmed": "Could not stop: the terminal did not confirm the key.",
 }
-# What stands in the box of the agent: the verbs of the gate (`ShowGate.box`), the limit of one such request, and the
-# longest answer. Only the answer to a look is long: it holds the whole draft, and no other place keeps it.
-BOX_VERBS = ("box_look", "box_clear", "box_restore")
-BOX_SECONDS = 5
-MAX_BOX_REPLY = 256 * 1024
 
 
 def new_place(path, uid):
@@ -730,16 +726,7 @@ class TranscriptAdapter:
                 return media.read_reply(channel, request_id)
             limit = {"permission_list": MAX_PERMISSION_LIST, "put_file": MAX_FILE_REPLY,
                      "box_look": MAX_BOX_REPLY}.get(request["type"], MAX_GATE_REPLY)
-            receipt = bytearray()
-            while b"\n" not in receipt and len(receipt) < limit:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError("The operator input gate did not reply")
-                channel.settimeout(remaining)
-                chunk = channel.recv(limit - len(receipt))
-                if not chunk:
-                    break
-                receipt.extend(chunk)
+            receipt = gate_reply(channel, deadline, limit)
             if limit == MAX_PERMISSION_LIST and len(receipt) >= limit and not receipt.endswith(b"\n"):
                 raise RuntimeError("The list of permission requests is larger than 72 KiB")
             result = json.loads(receipt) if receipt.endswith(b"\n") else None

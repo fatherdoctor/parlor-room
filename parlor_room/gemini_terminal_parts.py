@@ -12,7 +12,8 @@ from pathlib import Path
 
 from . import pictures, terminal_owner
 from .audit import audit
-from .claude_terminal import ClaudeGate, PictureSend, ShowGate, join_box_rows
+from .claude_terminal import ClaudeGate, PictureSend, ShowGate
+from .claude_terminal_parts import join_box_rows
 from .latest_turn import NO_TURN, LatestTurn
 from .messages import TERMINAL_MULTILINE, typed_text, validate_message
 from .room import image_check
@@ -660,7 +661,7 @@ class GeminiGate(ShowGate):
             return {"accepted": False}
         return ClaudeGate.put_file(self, request, uid, data)
 
-    # What stands in the box: the steps of `ShowGate.box`, with the facts of the trial with `agy` 1.5.30. It puts no
+    # What stands in the box: the steps of `AgentBox.box`, with the facts of the trial with `agy` 1.5.30. It puts no
     # draft aside, so there is nothing to restore.
 
     def box_reader(self, state, deadline, attempt, request):

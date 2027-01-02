@@ -319,8 +319,8 @@ def change_queued(request):
     return Response(503 if word == "uncertain" else 409, {"error": word}, audit={"code": word})
 
 
-# What stands in the box of the agent (`ShowGate.box` in claude_terminal.py). The words of a refusal of the gate that
-# the page gets as they are; every other word is `unknown`. `unconfirmed` is not among them: a key may have left then.
+# What stands in the box of the agent (`AgentBox.box` in claude_terminal_parts.py). The words of a refusal of the gate
+# that the page gets as they are; every other word is `unknown`. `unconfirmed` is not among them: a key may have left then.
 BOX_REFUSALS = ("busy", "menu", "unreadable", "stale", "empty", "draft", "aside", "narrow", "off")
 BOX_ID = re.compile(r"[a-f0-9]{32}")
 

@@ -512,7 +512,7 @@ const AGENT_BOX_FULL = "Your message box has no room for these pictures. Send or
 const AGENT_BOX_ASIDE = "Claude keeps it aside and puts it back into its box after the next message.";
 const AGENT_BOX_NOT_SURE = "The clear was not confirmed. The agent's box may still hold it: look at the terminal.";
 const AGENT_BOX_UNKNOWN = "The agent's box could not be checked. Nothing was changed there.";
-// Why the gate pressed no key, by its word (`ShowGate.box` in parlor_room/claude_terminal.py).
+// Why the gate pressed no key, by its word (`AgentBox.box` in parlor_room/claude_terminal_parts.py).
 const AGENT_BOX_REFUSED = {
   busy: "The agent is at work. Try again when it waits.",
   menu: "A question or a menu is open in the terminal. Answer it there first.",
