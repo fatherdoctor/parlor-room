@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from .codex_adapter_parts import APPROVALS, ELICITATION, USER_INPUT
 from .masking import mask_text
 from .messages import MAX_TEXT, approval_field
-from .questions import (ANSWER_CHOICES, DECLINE_CHOICES, MAX_NAME, QUESTION_CHOICES, _check_answer, _is_text,
+from .questions import (ANSWER_CHOICES, DECLINE_CHOICES, MAX_NAME, QUESTION_CHOICES, _check_answer, _is_text, _shows,
                         entry_problem)
 from .snapshot import Approval, DecisionRefused
 from .transcript_more import (MAX_ANSWERED_LINES, MAX_ANSWERED_TEXT, MAX_SHORT, PERMISSION_CHOICES, PERMISSION_WORDS,
@@ -222,7 +222,7 @@ def _whole(card):
         return False
     texts = list(_texts(card))
     return sum(map(len, texts)) <= MAX_TEXT and all(
-        mask_text(text) == text and all(char.isprintable() or char in "\n\t" for char in text) for text in texts)
+        mask_text(text) == text and _shows(text, also="\n\t") for text in texts)
 
 
 # From here on the code is written for this repository again.

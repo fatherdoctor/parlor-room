@@ -1,20 +1,62 @@
 """The shape of an entry and the values of an answer, over the examples of `tests/fixtures/questions.json`.
 
-Every name, label, address and text here is invented. The entries come from that file, so both ends keep one shape;
-the values are made here, one that fits and one that does not for each type and for each limit.
+Every name, label and address here is invented, and the table of the characters that a person can see holds one
+invented Persian word and joined emoji. The entries come from that file, so both ends keep one shape; the values are
+made here, one that fits and one that does not for each type and for each limit. The last class takes the same table
+to the two paths that build a card from what an agent sent, and to the limit that shortens a card that is too long.
 """
 
 import json
 import unittest
 from pathlib import Path
 
+from parlor_room.codex_approvals import _elicitation_card, _whole
 from parlor_room.messages import MessageError
+from parlor_room.onboard.claude_permissions import opening, questions_of
+from parlor_room.permission_relay import MAX_FORM, MAX_LINE
 from parlor_room.questions import (MAX_ADDRESS, MAX_FIELDS, MAX_LABEL, MAX_NAME, MAX_OPTIONS, MAX_TEXT, MAX_VALUES,
                                    TYPES, _check_answer, _question_link, entry_problem)
 
 CASES = json.loads((Path(__file__).resolve().parent / "fixtures" / "questions.json").read_text(encoding="utf-8"))
 FORM = CASES["form-each-type"]["entry"]
 LINK = CASES["link"]["entry"]["link"]
+# The texts of one table. Each joiner stands between two visible characters, as the invented Persian word does in
+# `tests/test_messages.py`, and never at an end or beside a space.
+PERSIAN = "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"
+FLAME = "\u2764\ufe0f\u200d\U0001f525"
+FAMILY = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
+
+
+def tags(letters):
+    """`letters` as invisible tag characters, with the cancel tag that ends a flag."""
+    return "".join(chr(0xE0000 + ord(letter)) for letter in letters) + "\U000e007f"
+
+
+# One row for each character that decides the boundary. `str.isprintable()` alone refuses the joiner of a Persian
+# word, the no-break space of a phone keyboard and the ideographic space of East Asian text, and a person must see all
+# of what is asked, so nothing else invisible passes beside them.
+SEEN = (
+    ("a plain word", "shelf notes", True),
+    ("a no-break space", "shelf\u00a0notes", True),
+    ("a narrow no-break space", "shelf\u202fnotes", True),
+    ("an ideographic space", "shelf\u3000notes", True),
+    ("a Persian word with one joiner", PERSIAN, True),
+    ("a flame over a heart", FLAME, True),
+    ("a family of emoji", FAMILY, True),
+    ("the flag of England", "\U0001f3f4" + tags("gbeng"), True),
+    ("the flag of Scotland", "\U0001f3f4" + tags("gbsct"), True),
+    ("the flag of Wales", "\U0001f3f4" + tags("gbwls"), True),
+    ("hidden tag text after a black flag", "\U0001f3f4" + tags("hidden"), False),
+    ("tags left after a flag", "\U0001f3f4" + tags("gbeng") + tags("gbsct"), False),
+    ("a control character", "shelf\x00notes", False),
+    ("a zero width space", "shelf\u200bnotes", False),
+    ("a bidi override", "shelf\u202enotes", False),
+    ("a tag character", "shelf\U000e0041notes", False),
+    ("two joiners in a row", "shelf\u200d\u200dnotes", False),
+    ("a joiner at the start", "\u200cshelf", False),
+    ("a joiner at the end", "shelf\u200d", False),
+    ("a joiner beside a space", "shelf\u200c notes", False),
+)
 
 
 def field(name):
@@ -119,6 +161,18 @@ class ValueTests(unittest.TestCase):
         # One row for each type of this module and no other, so a type added later has no row and turns this red.
         self.assertEqual(sorted(field(name)["type"] for name, _, _ in table), sorted(TYPES))
 
+    def test_the_characters_that_a_person_can_see(self):
+        # One row of `SEEN` for each of these characters, as the label of a question and as a typed answer.
+        for name, text, fits in SEEN:
+            with self.subTest(name):
+                asked = form(words={**field("words"), "label": text})
+                self.assertEqual(entry_problem(asked) is None, fits)
+                if fits:
+                    _check_answer(asked, {"words": text})
+                else:
+                    with self.assertRaises(MessageError):
+                        _check_answer(form(), {"words": text})
+
     def test_the_size_of_an_answer_is_measured_as_json_writes_it(self):
         # The last line on the way is 20 KiB and a letter outside ASCII takes six bytes in the text that `json.dumps`
         # writes, so the values of one answer are held to 16 KiB of it.
@@ -191,6 +245,53 @@ class ValueTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertIn("link" if values is None else "fields", entry)
                 _check_answer(entry, values)
+
+
+class CardTests(unittest.TestCase):
+    """The one table of characters on the two paths that build a card from what an agent sent: the hook of Claude Code
+    and the request of Codex. Each of the two holds the text as it came or the request gets no entry at all and stays
+    in the terminal, so an allowed character must reach the card and a refused one must keep it out."""
+
+    def test_the_question_of_claude_reaches_its_card(self):
+        for name, text, fits in SEEN:
+            with self.subTest(name):
+                asked = questions_of({"questions": [{"question": text,
+                                                     "options": [{"label": "The one about the shed"}]}]}, "Question")
+                self.assertEqual(asked is not None, fits)
+                if fits:
+                    # The hook shows the parts and the fields of the entry it built, and the relay takes the message
+                    # only when the entry has this shape.
+                    self.assertEqual(asked[1][0]["label"], text)
+                    said = opening("ask-shelf", {"Tool": "AskUserQuestion", **asked[0], "Folder": "/srv/workshop"},
+                                   False, 60, fields=asked[1], kind="question")
+                    self.assertIsNotNone(said)
+                    self.assertEqual((said["context"]["Question"], "cut" in said), (text, False))
+
+    def test_the_question_of_codex_reaches_its_card(self):
+        schema = {"type": "object", "properties": {"words": {"type": "string", "title": "The words"}}, "required": []}
+        for name, text, fits in SEEN:
+            with self.subTest(name):
+                card = _elicitation_card({"serverName": "shelf", "message": text, "mode": "form",
+                                          "requestedSchema": schema})
+                self.assertEqual(card is not None and _whole({"id": "ask-shelf", **card}), fits)
+
+    def test_an_approval_keeps_the_limit_of_one_line_of_a_producer(self):
+        # `opening` shortens the biggest part by a tenth until the relay takes the message, and it counts from the
+        # smaller of the text and the bound of its kind: `MAX_LINE`, one line of a producer, for an approval, and
+        # `MAX_FORM` for a plan. The text is over both, so each of the two is cut once and then fits and only the
+        # refusal stays; an approval keeps nine tenths of `MAX_LINE`, which binds here, and a plan nine tenths of
+        # `MAX_FORM`.
+        text = "touch " + "x" * MAX_LINE
+        for name, kind, limit in (("an approval", None, MAX_LINE), ("a plan", "plan", MAX_FORM)):
+            with self.subTest(name):
+                label = "Command" if kind is None else "Plan"
+                said = opening("ask-shelf", {"Tool": "Bash" if kind is None else "ExitPlanMode", label: text,
+                                             "Folder": "/srv/workshop"}, False, 60, kind=kind)
+                self.assertIsNotNone(said)
+                self.assertEqual((said["cut"], [choice["id"] for choice in said["choices"]]), (True, ["deny"]))
+                self.assertEqual(said["context"][label],
+                                 text[:min(len(text), limit) * 9 // 10]
+                                 + f"\n[shortened: 1 line, {len(text)} characters in all]")
 
 
 def options(count):

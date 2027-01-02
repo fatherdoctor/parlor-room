@@ -60,16 +60,47 @@ HOST = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?")
 # an entry (`entry_problem`) and the small checks that the copied functions call.
 
 
+# The characters that `str.isprintable()` refuses and that a person can still see: the no-break spaces that phone
+# keyboards send, before the punctuation of French for one, the ideographic space of East Asian text, and a joiner
+# between two visible characters, as a Persian or an Indic word and a joined emoji need. `display_text` of
+# `parlor_room/messages.py` keeps one rule for a text that it only shows: a space becomes a plain space, and a joiner
+# stays only between two characters that are not spaces.
+JOINERS = "\u200c\u200d"
+SPACES = "\u00a0\u202f\u3000"
+# The three flags that Unicode recommends: a black flag, the tag letters of the region and the cancel tag. A tag is
+# invisible on its own, so tags pass only as one of these three whole flags.
+FLAGS = re.compile("\U0001f3f4(?:%s)\U000e007f" % "|".join(
+    "".join(chr(0xE0000 + ord(letter)) for letter in region) for region in ("gbeng", "gbsct", "gbwls")))
+
+
+def _joins(character):
+    """True for a character that a joiner may stand beside: one that is neither a space nor a joiner itself."""
+    return not character.isspace() and character not in JOINERS
+
+
+def _shows(value, also=""):
+    """True when a person can see every character of `value`: printable text, the spaces, the joiners and the flags
+    above, and `also` on top of them. A joiner stands alone between two visible characters, and never at an end or
+    beside a space, for one at an end and two in a row hide what they stand in."""
+    # One pass, so that what stands behind a flag is never read as the rest of another one.
+    value = FLAGS.sub("\U0001f3f4", value)
+    if not all(character.isprintable() or character in also or character in SPACES or character in JOINERS
+               for character in value):
+        return False
+    return all(character not in JOINERS or (0 < place < len(value) - 1 and _joins(value[place - 1])
+               and _joins(value[place + 1])) for place, character in enumerate(value))
+
+
 def _is_text(value):
-    """True for a text of this shape: printable, not blank, and at most `MAX_TEXT` characters."""
-    return isinstance(value, str) and bool(value.strip()) and value.isprintable() and len(value) <= MAX_TEXT
+    """True for a text of this shape: one that a person can see, not blank, and at most `MAX_TEXT` characters."""
+    return isinstance(value, str) and bool(value.strip()) and _shows(value) and len(value) <= MAX_TEXT
 
 
 def _text_problem(field, value):
     """None when a typed text fits `field`, else a short reason. A blank text is no answer."""
     if not isinstance(value, str):
         return "takes text"
-    if not value.isprintable():
+    if not _shows(value):
         return "takes text without control characters"
     if len(value) > MAX_TEXT:
         return f"takes at most {MAX_TEXT:,} characters"
