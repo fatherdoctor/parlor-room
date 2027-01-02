@@ -4,6 +4,7 @@ import contextlib
 import io
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from parlor_room.room import cli
 
@@ -13,7 +14,8 @@ class MemberStopTests(unittest.TestCase):
         """Run one command whose answer is this refusal; return its status and its standard error."""
         def stop(_args):
             raise cli.Refused(code, error)
-        with contextlib.redirect_stderr(said := io.StringIO()):
+        with (patch.object(cli.socket, "SO_PEERCRED", 0, create=True),
+              contextlib.redirect_stderr(said := io.StringIO())):
             status = cli.run(SimpleNamespace(verb="post", action=stop))
         return status, said.getvalue()
 
