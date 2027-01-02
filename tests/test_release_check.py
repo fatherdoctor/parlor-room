@@ -19,6 +19,8 @@ VOCABULARY_TEST = Path(__file__).resolve().with_name("test_generic_copy.py")
 FIXTURE_TERM = "brambleworth"
 WHEELHOUSE = Path(os.environ.get("RELEASE_CHECK_WHEELHOUSE", "/usr/share/python-wheels"))
 CALLER_ONLY = ("NODE_PATH", "PARLOR_TERMS", "PARLOR_NO_TERMS")
+# The status of a run whose checks are green but whose required tests did not run.
+NOT_VERIFIED = 3
 # Stands in front of the real python3. Only the exact call "-m venv DIR" is answered from the prepared
 # environment; every other call, and any later change to that one, goes to the real Python.
 # It copies and does not link: the script writes into DIR, and a link would carry a write into the next test.
@@ -82,10 +84,22 @@ class ReleaseCheckTests(unittest.TestCase):
         self.env = {**base_env, "TMPDIR": str(self.scratch),
                     "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
                     "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid"}
+        # The fixture's tests need neither tmux nor a normal account, so these tests run on every machine.
+        self.tools = self.root / "tools"
+        self.tools.mkdir()
+        self.env["PATH"] = str(self.tools) + os.pathsep + self.env["PATH"]
+        self.stand_in("tmux", "exit 1")
+        self.stand_in("id", "echo 1000")
         self.git("init", "-q")
         self.write_fixture()
         self.head = self.commit()
         self.git("tag", "-a", "v1-test", "-m", "Fixture release")
+
+    def stand_in(self, name, body):
+        """Put a small command in front of the real one for the script under test."""
+        path = self.tools / name
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(0o755)
 
     def git(self, *args):
         return subprocess.check_output(["git", "-C", str(self.repo), *args],
@@ -181,9 +195,20 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(list(self.scratch.iterdir()), [], result.stdout + result.stderr)
         return result
 
+    def assert_green(self, result):
+        """Every check that ran passed; the status is 0 only where a browser is there too."""
+        expected = 0 if self.node_has_playwright(self.env) else NOT_VERIFIED
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+
+    def assert_not_green(self, result):
+        self.assertNotIn(result.returncode, (0, NOT_VERIFIED), result.stdout + result.stderr)
+        self.assertNotIn("Verified commit:", result.stdout)
+
     def assert_checked(self, result, head, tag="v1-test"):
         """The last lines of a green run. Without a browser it says so, and never that the commit is verified."""
+        self.assert_green(result)
         browser = self.node_has_playwright(self.env)
+        self.assertIn("Skipped tests: 0\n", result.stdout)
         self.assertIn(f"{'Verified' if browser else 'Checked'} commit: {head[:12]}", result.stdout)
         self.assertEqual(f"Verified tag: {tag}" in result.stdout, browser)
         self.assertEqual("NOT VERIFIED: the browser tests did not run" in result.stdout, not browser)
@@ -193,7 +218,6 @@ class SnapshotTest(unittest.TestCase):
         self.write("untracked-marker", "caller data stays outside the clone")
         self.write("tests/test_snapshot.py", "raise AssertionError('dirty caller must not run')\n")
         result = self.run_check("v1-test")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assert_checked(result, self.head)
         self.assertIn("Installed page: HTTP 200", result.stdout)
         if self.node_has_playwright(self.env):
@@ -208,13 +232,73 @@ class SnapshotTest(unittest.TestCase):
         self.assertTrue((self.repo / "untracked-marker").exists())
         self.assertIn("test_product_has_no_deployment_vocabulary", result.stdout)
 
-    def test_browser_specs_run_when_playwright_is_available(self):
+    def browser_env(self):
+        """An environment where Node finds an invented playwright."""
         fake_modules = self.root / "fake-node-modules"
         playwright_dir = fake_modules / "playwright"
         playwright_dir.mkdir(parents=True)
         (playwright_dir / "index.js").write_text("console.log('fixture-playwright-loaded');\n")
-        env = {**self.env, "NODE_PATH": str(fake_modules)}
-        result = self.run_check("v1-test", env=env)
+        return {**self.env, "NODE_PATH": str(fake_modules)}
+
+    def test_the_end_tells_what_did_not_run(self):
+        self.write("tests/test_skipped.py", '''import unittest
+@unittest.skip("fixture")
+class SkippedTests(unittest.TestCase):
+    def test_one(self): pass
+    def test_two(self): pass
+''')
+        head = self.commit()[:12]
+        with_browser = self.run_check(head, env=self.browser_env())
+        # A playwright of this machine must not answer the second run.
+        self.stand_in("node", f'''case "$*" in *"require.resolve('playwright')"*) exit 1;; esac
+exec {shlex.quote(shutil.which("node"))} "$@"''')
+        without_browser = self.run_check(head)
+        for result, status, verified in ((with_browser, 0, True), (without_browser, NOT_VERIFIED, False)):
+            with self.subTest(verified=verified):
+                self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+                self.assertEqual("Verified commit:" in result.stdout, verified)
+                self.assertEqual("NOT VERIFIED" in result.stdout, not verified)
+                self.assertIn("Skipped tests: 2\n", result.stdout)
+
+    def test_playwright_found_only_outside_the_checkout_cannot_verify(self):
+        self.stand_in("node", f'''case "$*" in
+    *"require.resolve('playwright')"*) test "${{PWD##*/}}" != source; exit $?;;
+esac
+exec {shlex.quote(shutil.which("node"))} "$@"''')
+        result = self.run_check("v1-test")
+        self.assertEqual(result.returncode, NOT_VERIFIED, result.stdout + result.stderr)
+        self.assertIn("Not run (browser required):", result.stdout)
+        self.assertNotIn("Verified commit:", result.stdout)
+
+    def test_required_python_skip_cannot_verify(self):
+        self.write("tests/test_skipped.py", '''import unittest
+@unittest.skip("requires non-root tmux")
+class SkippedTests(unittest.TestCase):
+    def test_one(self): pass
+''')
+        result = self.run_check(self.commit()[:12], env=self.browser_env())
+        self.assertEqual(result.returncode, NOT_VERIFIED, result.stdout + result.stderr)
+        self.assertIn("Skipped tests: 1", result.stdout)
+        self.assertNotIn("Verified commit:", result.stdout)
+
+    def test_a_place_where_main_tests_would_skip_is_refused(self):
+        without_tmux = self.root / "without-tmux"
+        without_tmux.mkdir()
+        # A system folder can hold tmux, so this PATH has only what the script calls before it refuses.
+        for name in ("bash", "sh", "git", "python3", "node", "grep", "dirname", "basename", "id"):
+            found = shutil.which(name)
+            if found:
+                (without_tmux / name).symlink_to(found)
+        self.stand_in("id", "echo 0")
+        for reason, path in (("tmux", str(without_tmux)), ("root", self.env["PATH"])):
+            with self.subTest(reason=reason):
+                self.env["PATH"] = path
+                result = self.run_check("v1-test")
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn(reason, result.stderr)
+
+    def test_browser_specs_run_when_playwright_is_available(self):
+        result = self.run_check("v1-test", env=self.browser_env())
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(f"Verified commit: {self.head[:12]}", result.stdout)
         self.assertIn("fixture-playwright-loaded", result.stdout)
@@ -224,23 +308,18 @@ class SnapshotTest(unittest.TestCase):
         self.write("revision.txt", "second snapshot")
         head = self.commit()
         result = self.run_check(head[:12])
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assert_checked(result, head, "none")
 
     def test_branch_and_missing_tag_are_rejected(self):
         for revision in (self.git("branch", "--show-current"), "missing-tag"):
             with self.subTest(revision=revision):
                 result = self.run_check(revision)
-                self.assertNotEqual(result.returncode, 0)
+                self.assert_not_green(result)
                 self.assertIn("Expected an existing tag", result.stderr)
-                self.assertNotIn("Verified commit:", result.stdout)
 
     def assert_failure(self, name, contents, message):
         self.write(name, contents)
-        result = self.run_check(self.commit()[:12])
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn(message, result.stdout + result.stderr)
-        self.assertNotIn("Verified commit:", result.stdout)
+        self.assert_refused(self.run_check(self.commit()[:12]), message)
 
     def test_a_tag_names_the_version_of_the_package(self):
         self.write("pyproject.toml", (self.repo / "pyproject.toml").read_text().replace('"1.0"', '"1.2.0-beta.1"'))
@@ -288,9 +367,8 @@ class SnapshotTest(unittest.TestCase):
                     self.assertTrue(packaged(f"{folder}/fixture{extension}"))
 
     def assert_refused(self, result, message):
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_not_green(result)
         self.assertIn(message, result.stdout + result.stderr)
-        self.assertNotIn("Verified commit:", result.stdout)
 
     def test_missing_terms_list_is_refused(self):
         (self.repo / "guard/terms.txt").unlink()
@@ -306,7 +384,7 @@ class SnapshotTest(unittest.TestCase):
         self.assert_refused(self.run_check("v1-test", env=env), "Deployment vocabulary list is required")
         self.write("guard/terms.txt", FIXTURE_TERM + "\n")
         result = self.run_check("v1-test", env=env)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_green(result)
         self.assertRegex(result.stdout, r"(?m)^test_product_has_no_deployment_vocabulary .* \.\.\. ok$")
 
     def test_terms_list_named_by_environment(self):
@@ -315,7 +393,6 @@ class SnapshotTest(unittest.TestCase):
         elsewhere.parent.mkdir()
         elsewhere.write_text(FIXTURE_TERM + "\n")
         result = self.run_check("v1-test", env={**self.env, "PARLOR_TERMS": str(elsewhere)})
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assert_checked(result, self.head)
 
     def test_caller_terms_setting_does_not_reach_the_snapshot_tests(self):
@@ -325,7 +402,7 @@ class SnapshotTest(unittest.TestCase):
         elsewhere.parent.mkdir()
         elsewhere.write_text(FIXTURE_TERM + "\n")
         result = self.run_check("v1-test", env={**self.env, "PARLOR_TERMS": str(elsewhere)})
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_green(result)
         self.assertRegex(result.stdout + result.stderr, r"(?m)^test_clean .* \.\.\. ok$")
 
     def test_caller_terms_setting_does_not_change_these_tests(self):
@@ -361,18 +438,15 @@ class SnapshotTest(unittest.TestCase):
             target.parent.mkdir(parents=True, exist_ok=True)
             self.git("mv", name, str(target.relative_to(self.repo)))
         self.assertFalse((self.repo / "pyproject.toml").exists())
-        result = self.run_check(self.commit()[:12])
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn("Verified commit:", result.stdout)
+        self.assert_not_green(self.run_check(self.commit()[:12]))
 
     def test_missing_offline_dependency_fails_without_index(self):
         empty = self.root / "empty-wheels"
         empty.mkdir()
         with mock.patch(__name__ + ".WHEELHOUSE", empty):
             result = self.run_check("v1-test")
-        self.assertNotEqual(result.returncode, 0)
+        self.assert_not_green(result)
         self.assertIn("No matching distribution found", result.stderr)
-        self.assertNotIn("Verified commit:", result.stdout)
 
 
 if __name__ == "__main__":

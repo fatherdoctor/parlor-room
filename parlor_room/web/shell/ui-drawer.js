@@ -1,4 +1,5 @@
 // The menu button of the header, with what it opens: the drawer on a phone, the rail on a desktop.
+import { PHONE } from "../lib/phone.js";
 import { drawer, rail, sessionsButton, upcalls } from "../core/legacy-dom.js";
 
 // A call into the module above this one (see core/legacy-dom.js). The name is bound through a pattern because the
@@ -6,7 +7,12 @@ import { drawer, rail, sessionsButton, upcalls } from "../core/legacy-dom.js";
 const { refreshSessionSummaries } = upcalls("refreshSessionSummaries");
 
 export function initSessionDrawer() {
-  const mobile = window.matchMedia("(max-width: 44rem)");
+  const mobile = window.matchMedia(PHONE);
+  // Share the foot, including the live usage button, with the list that is visible.
+  const foot = document.querySelector(".rail-foot");
+  const usage = document.querySelector("#usage");
+  const bar = usage?.parentNode;
+  const next = usage?.nextElementSibling;
   let pointerDownInside = false;
 
   const syncToggle = () => {
@@ -30,6 +36,11 @@ export function initSessionDrawer() {
       if (drawer.open) {
         drawer.close();
       } else {
+        if (foot) {
+          drawer.append(foot);
+          if (usage) foot.insertBefore(usage, foot.lastElementChild);
+        }
+        sessionsButton.focus();
         drawer.showModal();
         syncToggle();
         void refreshSessionSummaries();
@@ -56,9 +67,15 @@ export function initSessionDrawer() {
   });
 
   drawer.addEventListener("close", () => {
+    if (drawer.open) return;
+    if (foot) {
+      rail.append(foot);
+      if (bar) bar.insertBefore(usage, next);
+    }
     pointerDownInside = false;
     syncToggle();
-    sessionsButton.focus();
+    // A new view may already have taken focus by the time the close event arrives.
+    if (document.activeElement === document.body || drawer.contains(document.activeElement)) sessionsButton.focus();
   });
 
   document.addEventListener("keydown", event => {

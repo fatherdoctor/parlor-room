@@ -1,9 +1,11 @@
 // The feed of a room: the messages the page holds, how a snapshot and an earlier page join them, and the list of their
 // rows. message.js draws one row.
 import { request } from "../core/api.js";
+import { me } from "../core/me.js";
 import { getState, useStore } from "../core/store.js";
 import { currentLook } from "../looks.js";
 import { html, useEffect, useLayoutEffect, useRef } from "../vendor/preact-htm.js";
+import { askedBy } from "./asks.js";
 import { isOwn, postsOf } from "./outbox.js";
 import { Face, memberName, text } from "./members.js";
 import { Message, Time, isNote, record, referenceLink } from "./message.js";
@@ -154,7 +156,44 @@ export const newestSeq = feed => feed?.messages.at(-1)?.seq ?? 0;
 // kind that this page does not know.
 export const isShown = item => item.kind === "message" || item.kind === "notice" || isNote(item);
 
+// A sender who left the room still has an identity.
+function sameAuthor(before, item) {
+  return Boolean(before) && before.role === item.role && item.role !== "system" && before.sender_id === item.sender_id;
+}
+
+// The first mention says whom a message is for. Without one, a line to the person is for the person.
+function recipientOf(item) {
+  const first = Array.isArray(item.mentions) ? item.mentions[0] : null;
+  return first ?? (item.to_person === true ? "operator" : null);
+}
+
+export function sameGroup(before, item) {
+  return sameAuthor(before, item)
+    && Number.isSafeInteger(before.timestamp) && before.timestamp > 0
+    && Number.isSafeInteger(item.timestamp) && item.timestamp > 0
+    && Math.abs(item.timestamp - before.timestamp) <= 5 * 60
+    && recipientOf(before) === recipientOf(item);
+}
+
 // --- The list ---
+
+const dayFormat = new Intl.DateTimeFormat(undefined, {
+  calendar: "gregory", weekday: "long", year: "numeric", month: "numeric", day: "numeric",
+});
+
+function messageDate(stamp) {
+  if (!Number.isSafeInteger(stamp) || stamp <= 0) return null;
+  const date = new Date(stamp * 1000);
+  return Number.isFinite(date.getTime()) ? date : null;
+}
+
+function localDay(date) {
+  if (!date) return null;
+  const year = String(date.getFullYear()).padStart(4, "0");
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
 
 // This close to the end counts as the end: a reader who is there wants to see the next message.
 const NEAR_END = 40;
@@ -200,8 +239,9 @@ function EmptyRoom({ members, about, direct, everybody, onChoose }) {
 const NO_POSTS = Object.freeze([]);
 
 // `writes` is false for a person who only reads. `everybody` is true where the "@" is there and no name is needed.
-export function Feed({ roomId, snapshot, members, about, direct, everybody, writes, opens, onMember, onPerson, onChoose }) {
+export function Feed({ roomId, snapshot, members, about, direct, grouped, everybody, writes, opens, onMember, onPerson, onChoose }) {
   const feed = useStore(state => shownFeed(roomId, state));
+  const account = useStore(state => me(state).account);
   const past = useStore(state => windowOf(roomId, state));
   const note = useStore(state => roomUi(state).found[roomId]?.note);
   // Read below through seenSeq; this line draws again when it moves.
@@ -213,7 +253,29 @@ export function Feed({ roomId, snapshot, members, about, direct, everybody, writ
   const posts = useStore(state => writes && !windowOf(roomId, state) ? postsOf(roomId, state) : NO_POSTS).filter(post => !messages.some(item => item.client_msg_id === post.id));
   const rows = [...messages.map(item => ({ key: isOwn(item) ? item.client_msg_id : item.id, item })),
     ...posts.map(post => ({ key: post.id, post, item: { id: post.id, kind: "message", role: "user", text: post.text,
-      timestamp: post.at, mentions: members.map(member => member.id) } }))];
+      sender_id: account ?? "operator", timestamp: post.at,
+      mentions: (grouped ? askedBy(post.text, members).named : members).map(member => member.id) } }))];
+  // Derive the lines from the shown rows so a page or a removal can move the first message of a day.
+  const days = new Set();
+  let previous = null;
+  let previousDay = null;
+  const children = rows.flatMap(({ key, item, post }) => {
+    const date = messageDate(item.timestamp);
+    const day = localDay(date);
+    const startsDay = day !== null && !days.has(day);
+    if (startsDay) days.add(day);
+    const follows = !startsDay && day === previousDay
+      && (grouped ? sameGroup(previous, item) : sameAuthor(previous, item));
+    previous = item;
+    previousDay = day;
+    const row = html`<${Message} key=${key} item=${item} post=${post} feed=${feed}
+      follows=${follows} continuation=${grouped && follows}
+      members=${members} snapshot=${snapshot} roomId=${roomId} direct=${direct} opens=${opens}
+      onMember=${onMember} onPerson=${onPerson} />`;
+    return startsDay
+      ? [html`<time class="date-line" key=${`day ${day}`} dateTime=${day}>${dayFormat.format(date)}</time>`, row]
+      : [row];
+  });
   const scroller = useRef(null);
   const opened = useRef(false);
   const pinned = useRef(true);
@@ -224,6 +286,12 @@ export function Feed({ roomId, snapshot, members, about, direct, everybody, writ
   const drawnIn = useRef(look);
   // The window that the last draw showed. A reader who leaves a window goes to the live end.
   const shownPast = useRef(null);
+  const shownLive = useRef(null);
+  // An earlier page keeps the visible message in place even if the whole old feed fit on screen.
+  const previousLive = shownLive.current;
+  const olderLoaded = !past && previousLive?.earlier != null && feed && feed.earlier !== previousLive.earlier
+    && feed.generation === previousLive.generation && feed.messages[0]?.seq < previousLive.messages[0]?.seq
+    && feed.messages.some(item => item.id === previousLive.messages[0].id);
   const left = shownPast.current !== null && !past;
   const follow = left || !opened.current || !place || place.end || (pinned.current && drawnIn.current !== look);
   const seen = feed ? seenSeq(roomId, feed.generation) : null;
@@ -249,6 +317,7 @@ export function Feed({ roomId, snapshot, members, about, direct, everybody, writ
     drawnIn.current = look;
     const before = shownPast.current;
     shownPast.current = past;
+    shownLive.current = past ? null : feed;
     if (!feed) return;
     opened.current = true;
     const sent = newest !== undefined && newest !== sentHere.current;
@@ -259,7 +328,7 @@ export function Feed({ roomId, snapshot, members, about, direct, everybody, writ
       if (before?.key === past.key && place) returnTo(scroller.current, place);
       return;
     }
-    if (follow || sent) return toEnd();
+    if (sent || (follow && (!olderLoaded || !place?.id))) return toEnd();
     returnTo(scroller.current, place);
     settle();
   });
@@ -284,9 +353,7 @@ export function Feed({ roomId, snapshot, members, about, direct, everybody, writ
       </div>`}
       ${feed && !rows.length && html`<${EmptyRoom} members=${members} about=${about} direct=${direct}
         everybody=${everybody} onChoose=${onChoose} />`}
-      ${feed && rows.map(({ key, item, post }) => html`<${Message} key=${key} item=${item} post=${post} feed=${feed}
-        members=${members} snapshot=${snapshot} roomId=${roomId} direct=${direct} opens=${opens}
-        onMember=${onMember} onPerson=${onPerson} />`)}
+      ${feed && children}
       <div class="new-line" role="status" data-new=${arrivals ? "true" : undefined} key="new-line">
         ${note && html`<p class="found-note">${note}</p>`}
         ${past && html`<button type="button" class="secondary newest" onClick=${() => {

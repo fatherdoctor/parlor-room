@@ -109,9 +109,10 @@ for (const width of [390, 1280]) {
     const head = async seq => (await page.locator(`[data-seq="${seq}"] .by`).innerText()).replace(/\s+/g, " ").trim();
     for (const seq of [1, 3, 5, 7]) assert.match(await head(seq), /^Rivet \d/, "the name is enough");
     const copy = seq => page.locator(`[data-seq="${seq}"] .copy`).innerText();
-    assert.equal(await copy(3), `@moss ${words}`);
-    assert.equal(await copy(5), `@moss ${words}`, "the name is not doubled");
+    assert.equal(await copy(3), `Moss ${words}`);
+    assert.equal(await copy(5), `Moss ${words}`, "the name is not doubled");
     assert.equal(await copy(7), words);
+    assert.equal(await page.locator('[data-seq="3"] .mention').getAttribute("title"), "@moss");
 
     await notesOf(page).first().locator(".copy").click();
     assert.equal(await page.locator(".room .composer textarea").inputValue(), "");
@@ -124,19 +125,23 @@ for (const width of [390, 1280]) {
 test("a member without a chat name keeps its handle and its provider in the name line", () => withRoom(async ({ page, emit }) => {
   const plain = members.map(member => ({ ...member, profile: null }));
   await emit(snapshotOf([note(1, "rivet", "Seen.", "moss")], { members: plain }));
-  assert.match((await notesOf(page).locator(".by").innerText()).replace(/\s+/g, " "), /^\s*Rivet @rivet Claude agent /);
+  assert.match((await notesOf(page).locator(".by").innerText()).replace(/\s+/g, " "), /^\s*Rivet @rivet Agent /);
 }));
 
-test("the name before a note is the @ name of today, in every kind of text, and offers no ask", () => withRoom(async ({ page, emit, sends }) => {
+test("the name before a note is the chat name of today, in every kind of text, and offers no ask", () => withRoom(async ({ page, emit, sends }) => {
   const notes = [note(1, "rivet", "- one\n- two", "moss"), note(2, "rivet", "@mossy is new. @everyone @kite look", "moss"),
     note(3, "rivet", "```\n@moss\n```", "moss"), note(4, "rivet", "@Moss, look", "moss")];
   await emit(snapshotOf(notes));
   await notesOf(page).last().waitFor();
-  const mentions = () => page.locator(".feed .mention").allTextContents();
-  assert.deepEqual(await mentions(), ["@moss", "@moss", "@moss", "@Moss"], "the name it goes to, and none from the text");
-  await emit(snapshotOf(notes, { members: members.map(member => member.id === "moss" ? { ...member, handle: "fern" } : member) }));
-  await page.locator(".mention", { hasText: "@fern" }).first().waitFor();
-  assert.deepEqual(await mentions(), ["@fern", "@fern", "@fern", "@fern"]);
+  const mentions = () => page.locator(".feed .mention").evaluateAll(nodes => nodes.map(node => [node.textContent, node.title]));
+  assert.deepEqual(await mentions(), [["Moss", "@moss"], ["Moss", "@moss"], ["Moss", "@moss"], ["Moss", "@moss"]],
+    "the name it goes to, and none from the text");
+  assert.equal(await page.locator('[data-seq="3"] code').textContent(), "@moss", "code stays as it is");
+  assert.equal(await page.locator('[data-seq="4"] .copy').innerText(), "Moss, look");
+  await emit(snapshotOf(notes, { members: members.map(member => member.id === "moss"
+    ? { ...member, handle: "pebble", handles: ["pebble", "moss"], profile: { ...member.profile, name: "Pebble" } } : member) }));
+  await page.locator(".mention", { hasText: "Pebble" }).first().waitFor();
+  assert.deepEqual(await mentions(), [["Pebble", "@pebble"], ["Pebble", "@pebble"], ["Pebble", "@pebble"], ["Pebble", "@pebble"]]);
   assert.equal(await page.locator(".feed .message button:not(.name, .code-copy)").count(), 0, "nothing to press but the sender");
   assert.equal(await page.locator(".feed .receipt, .new-line button").count(), 0);
   assert.deepEqual(sends, []);
@@ -154,10 +159,14 @@ for (const width of [390, 1280]) test(`at ${width} px a line to the person has t
     await page.locator('.feed [data-seq="7"]').waitFor();
     const pills = () => page.locator(".feed .message").evaluateAll(rows => rows.map(row =>
       [Array.from(row.querySelectorAll(".at-person"), node => node.textContent).join(), row.dataset.toPerson === "true"]));
-    const wanted = name => [[name, true], ["@juniper", true], [name, true], [name, true], ["@Juniper", true], ["", false], ["", false]];
-    assert.deepEqual(await pills(), wanted("@Juniper"));
-    assert.equal(await page.locator('[data-seq="1"] .copy').innerText(), "@Juniper Two are off.");
-    assert.equal(await page.locator('[data-seq="2"] .copy').innerText(), "@juniper, two are off.");
+    const wanted = name => [[name, true], [name, true], [name, true], [name, true], [name, true], ["", false], ["", false]];
+    assert.deepEqual(await pills(), wanted("Juniper"));
+    assert.equal(await page.locator('[data-seq="1"] .copy').innerText(), "Juniper Two are off.");
+    assert.equal(await page.locator('[data-seq="2"] .copy').innerText(), "Juniper, two are off.");
+    assert.equal(await page.locator('[data-seq="1"] .at-person').getAttribute("title"), "@Juniper");
+    assert.equal(await page.locator('[data-seq="2"] .at-person').getAttribute("title"), "@juniper");
+    assert.equal(await page.locator('[data-seq="3"] .at-person').getAttribute("title"), "@operator");
+    assert.equal(await page.locator('[data-seq="5"] .copy').innerText(), "Moss Ask Juniper about it.");
     const look = seq => page.locator(`[data-seq="${seq}"] .body`).evaluate(node => {
       const { backgroundColor, border, borderRadius, padding } = getComputedStyle(node);
       return [backgroundColor, border, borderRadius, padding, Math.round(node.getBoundingClientRect().left)];
@@ -185,13 +194,13 @@ for (const width of [390, 1280]) test(`at ${width} px a line to the person has t
     await page.reload();
     await page.waitForFunction(() => window.testStream);
     await emit(snapshotOf(talk));
-    await page.locator('[data-seq="1"] .at-person', { hasText: "@Pebble (P.)" }).waitFor();
-    assert.equal(await page.locator('[data-seq="3"] .copy').innerText(), "@Pebble (P.) two are off.");
+    await page.locator('[data-seq="1"] .at-person', { hasText: "Pebble (P.)" }).waitFor();
+    assert.equal(await page.locator('[data-seq="3"] .copy').innerText(), "Pebble (P.) two are off.");
     person = null;
     await page.reload();
     await page.waitForFunction(() => window.testStream);
     await emit(snapshotOf(talk));
-    await page.locator('[data-seq="1"] .at-person', { hasText: "@You" }).waitFor();
+    await page.locator('[data-seq="1"] .at-person', { hasText: "You" }).waitFor();
     // With one agent every message is for the person.
     await emit(snapshotOf(talk, { room: { ...fixture.room, label: "Moss", kind: "local", form: "direct" }, members: members.slice(2) }));
     await page.waitForFunction(() => document.querySelectorAll(".at-person").length === 0);

@@ -4,13 +4,14 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const { declarations, moduleScript } = require("./web_source.js");
+const signInPrompt = declarations(["GUIDE", "askOwner"], moduleScript("sessions/ui-sessions.js"));
 const SEND = ["answered", "SEND_ANSWER_MS", "keepStaleDraft", "sendMessage", "showOwnMessage", "mayTakeNext", "emptyOutbox", "put", "sendAgain"];
 const outbox = moduleScript("messages/ui-outbox.js");
 // Everything that waits for an answer has run.
 // An array of the page's own context, as one of this file.
 const plain = value => JSON.parse(JSON.stringify(value));
 const settled = () => new Promise(resolve => setImmediate(resolve));
-const code = outbox + declarations(["accessRequired", "closeStream", "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason",
+const code = outbox + signInPrompt + "\n" + declarations(["accessRequired", "showSignIn", "unsentTexts", "leftDrafts", "signInEnded", "closeStream", "STALE_DRAFT", "STALE_DRAFT_KEPT", "sendBlockReason",
   "logBlockReason", "syncComposer", "showDraftRecovery", ...SEND]);
 
 // Stands in for ComposerBox, which tests/test_composer_phone_width.js checks in a browser: it puts what the box
@@ -54,11 +55,13 @@ function openComposer() {
     approvals: { replaceChildren() {} }, events: { replaceChildren() {} },
     setTimeout: (act, ms) => timers.push([act, ms]), clearTimeout() {},
     renderEvents() {}, conversationHistory: {}, turnControls: {}, activityStatus: {}, setNotice() {}, setSessionStatus() {}, renderSessions() {}, clearLinks() {},
-    renderContextChips() {}, signInAgain() {}, document: { querySelectorAll: () => [] }, signedOutShown: false,
+    renderContextChips() {}, closeView() {}, signInAgain() {}, document: { querySelectorAll: () => [] }, signedOutShown: false,
     element: id => elements[id] ?? {},
-    textElement: (tag, text) => ({ tag, text }),
+    textElement: (tag, text) => ({ tag, text, append() {} }),
     renderFooter() { env.syncComposer(); env.showDraftRecovery(state); },
     reconcileSubmission() {},
+    // This page has no room.
+    getState: () => ({ drafts: {} }), roomUi: () => ({ posts: {} }), restorePosts() {}, postsOf: () => [],
     request(url, data) {
       return new Promise((resolve, reject) => requests.push({ url, data, resolve, reject }));
     },
@@ -145,14 +148,14 @@ async function test() {
   refused.requests[0].reject({ status: 409 });
   await settled();
   const [copy] = refused.state.outbox;
-  assert.deepEqual([copy.delivery, copy.line], ["unsent", "Not sent. Tap to try again"]);
+  assert.deepEqual([copy.delivery, copy.line], ["unsent", "The message did not reach the agent."]);
   refused.state.generation = "next";
   refused.env.sendAgain(refused.state, copy);
   assert.deepEqual(refused.requests.map(({ data }) => [data.text, data.generation]), [["First", "session"], ["First", "next"]]);
   refused.requests[1].reject({ status: 422, message: "The agent has ended." });
   await settled();
   assert.deepEqual(plain(refused.state.outbox.map(({ delivery, line }) => [delivery, line])),
-    [["unsent", "Not sent. The agent has ended. Tap to try again"]]);
+    [["unsent", "The agent has ended."]]);
 
   // Nobody knows: one press asks, and only the second one can type the message a second time.
   const lost = openComposer();
@@ -161,12 +164,7 @@ async function test() {
   await settled();
   const [unsure] = lost.state.outbox;
   assert.deepEqual([unsure.delivery, unsure.line], ["unsure", "Not sure it arrived. Look before you send it again"]);
-  lost.env.sendAgain(lost.state, unsure);
-  assert.equal(unsure.line, "Tap again to send it once more");
-  assert.equal(lost.requests.length, 1);
-  unsure.asked -= 60000;
-  lost.env.sendAgain(lost.state, unsure);
-  assert.equal(lost.requests.length, 1, "a press a minute later asks again");
+  assert.equal(lost.requests.length, 1, "nothing goes out before Send again");
   lost.state.connection = "disconnected";
   lost.env.sendAgain(lost.state, unsure);
   assert.equal(lost.requests.length, 1, "nothing goes out without a connection");

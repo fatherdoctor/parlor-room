@@ -8,7 +8,7 @@ import { followSessions, message, upcalls } from "./legacy-dom.js";
 import { identityEnded } from "./me.js";
 import { createSlice } from "./store.js";
 
-// `rooms[id]` is the last snapshot of a room, with the keys the server gave it, and `connection`: the same four words
+// `rooms[id]` is the last snapshot of a room, with the keys the server gave it, and `connection`: the same five words
 // a session's state uses. Only this module writes it.
 const roomsSlice = createSlice("rooms", {});
 
@@ -92,6 +92,7 @@ export function connectSession() {
   let rotationTimer = null;
   let heartbeatTimer = null;
   let checkingAccess = false;
+  let limited = false;
   function heard() {
     clearTimeout(heartbeatTimer);
     heartbeatTimer = setTimeout(silent, STALL_MS);
@@ -105,7 +106,7 @@ export function connectSession() {
       renderSessions();
       renderFooter();
       heartbeatTimer = setTimeout(silent, STALL_MS);
-    } else if (["stalled", "connecting", "disconnected"].includes(state.connection)) {
+    } else if (["stalled", "connecting", "disconnected", "limited"].includes(state.connection)) {
       console.info(`Parlor Room: no updates for ${id}; opening a new event stream`);
       connectSession();
     }
@@ -124,7 +125,7 @@ export function connectSession() {
     try {
       // A touch in another tab ends this cookie a moment before the browser has the new one: ask once more.
       if (await refused() && (await new Promise(resolve => setTimeout(resolve, 1000)), await refused())) {
-        accessRequired(undefined, [...state.recoveredDrafts, state.draft].filter(Boolean));
+        accessRequired();
       }
     } finally {
       checkingAccess = false;
@@ -143,8 +144,20 @@ export function connectSession() {
       void disconnect();
     }, 3000);
   });
+  stream.addEventListener("too_many_streams", () => {
+    if (source !== stream) return;
+    limited = true;
+    heard();
+    clearTimeout(rotationTimer);
+    rotationTimer = null;
+    setConnection("limited");
+    state.pending = [];
+    renderSessions();
+    renderFooter();
+  });
   stream.addEventListener("heartbeat", () => {
     if (source !== stream) return;
+    limited = false;
     heard();
     const waited = state.answerPending;
     state.answerPending = false;
@@ -163,6 +176,7 @@ export function connectSession() {
       return;
     }
     if (!snapshot || typeof snapshot !== "object") return;
+    limited = false;
     heard();
     clearTimeout(rotationTimer);
     rotationTimer = null;
@@ -193,22 +207,26 @@ export function connectSession() {
     state.context = snapshot.context;
     const offers = snapshot.setting_offers;
     state.settingOffers = offers && typeof offers === "object" && !Array.isArray(offers) ? offers : null;
-    // Text typed before the page ever knew a conversation belongs to the first one it learns.
-    if (state.draft && state.draftGeneration === null) state.draftGeneration = state.generation;
-    if (state.draft && state.generation && state.draftGeneration !== state.generation) {
-      state.feedback = { text: STALE_DRAFT, error: true };
-    }
-    const nextEvents = Array.isArray(snapshot.events) ? snapshot.events.filter(item => item && typeof item === "object") : [];
+    // The composer's own idea of a draft: some text, a picture that waits, or a file.
+    const hasDraft = state.draft || state.draftPictures?.length || state.draftFile;
+    // A draft started before the page knows a conversation belongs to the first one it learns.
+    if (hasDraft && state.draftGeneration === null) state.draftGeneration = state.generation;
+    const receivedEvents = Array.isArray(snapshot.events)
+      ? snapshot.events.filter(item => item && typeof item === "object") : [];
+    // The cursor of an empty scan belongs to that scan. Keep the cursor paired with the rows on screen.
+    const keepHistory = state.generation !== null && previousGeneration === state.generation
+      && snapshot.earlier != null && !receivedEvents.length && state.events?.length;
+    const nextEvents = keepHistory ? state.events : receivedEvents;
     // The answered requests are drawn with the events, so a change of them alone draws the list again.
     state.answered = snapshot.answered;
     const serialized = JSON.stringify(snapshot.answered ? [nextEvents, snapshot.answered] : nextEvents);
     const previousCursor = state.earlier;
     if (previousGeneration !== state.generation) {
       state.older = state.found = state.finding = undefined;
-      if (typeof holdOutbox === "function") holdOutbox(state);
+      if (typeof holdOutbox === "function") holdOutbox(state, previousGeneration);
     }
     if (typeof restoreOutbox === "function") restoreOutbox(state, snapshot);
-    if (state.older === undefined) state.earlier = snapshot.earlier ?? null;
+    if (state.older === undefined && !keepHistory) state.earlier = snapshot.earlier ?? null;
     if (state.serialized !== serialized || previousCursor !== state.earlier || previousGeneration !== state.generation) {
       if (state.older && previousGeneration === state.generation) {
         // A row with no timestamp stays: Codex sends such rows when it does not know the turn's start, and the
@@ -224,6 +242,13 @@ export function connectSession() {
     } else if ((state.outbox?.length || state.heldMessages) && reconcileOutbox(state)) {
       renderEvents(state);
     }
+    if (state.generation) {
+      if (hasDraft && state.draftGeneration !== state.generation) {
+        state.feedback = { text: STALE_DRAFT, error: true };
+      } else if (state.feedback?.text === STALE_DRAFT) {
+        state.feedback = undefined;
+      }
+    }
     const pending = Array.isArray(snapshot.pending) ? snapshot.pending.filter(item =>
       item && (typeof item.id === "string" || Number.isSafeInteger(item.id)) && typeof item.summary === "string") : [];
     const pendingIds = new Set(pending.map(item => String(item.id)));
@@ -235,6 +260,17 @@ export function connectSession() {
     renderFooter();
   });
   stream.addEventListener("error", () => {
+    if (source !== stream) return;
+    if (limited) {
+      // The server ended this attempt right after `too_many_streams`; EventSource retries on its own.
+      limited = false;
+      if (typeof EventSource.CLOSED === "number" && stream.readyState === EventSource.CLOSED) {
+        setTimeout(() => {
+          if (source === stream && !document.hidden) connectSession();
+        }, 2000);
+      }
+      return;
+    }
     if (rotationTimer === null) void disconnect();
   });
 }

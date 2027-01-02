@@ -56,10 +56,13 @@ test("live settings from snapshots", async t => {
   const offer = { id: "models", choices: [old, next, full] };
   const state = {
     connection: "connected",
+    context: { permission_mode: "default" },
     settingOffers: { model: offer, permission_mode: { id: "modes", choices: [edits, bypass] } },
   };
   const buttons = () => host.all(node => node.localName === "button");
-  const button = label => buttons().find(node => node.textContent.trim() === label);
+  // A choice can have a small line after its label.
+  const button = label => buttons().find(node => [node.textContent, node.childNodes[0]?.textContent]
+    .some(text => text?.trim() === label));
   const status = () => host.all(node => node.getAttribute("role") === "status")[0]?.textContent;
   async function press(label, detail = 1) {
     const target = button(label);
@@ -153,6 +156,7 @@ test("live settings from snapshots", async t => {
   await t.test("permissions, full access, and replaced choices", async () => {
     calls.length = 0;
     respond = async () => "refused";
+    await snapshot({ context: { permission_mode: "default" } });
     await draw("permission_mode", true);
     await press("Accepts edits");
     assert.equal(doc.activeElement, button("Cancel"));
@@ -327,6 +331,8 @@ test("live settings from snapshots", async t => {
     live.openSettingList("permission_mode");
     choose(wide, true);
     assert.equal(calls.length, 0, "a question that was closed is gone");
+    choose({ ...wide, wider: false }, false);
+    assert.equal(live.settingsState(getState()).question, null, "not the choice of the offer");
     choose(wide, false);
     choose(wide, true);
     assert.deepEqual(calls, [{ session: "chat", field: "permission_mode", offer: "modes", choice: "bypassPermissions", confirmed: true }]);
@@ -334,8 +340,71 @@ test("live settings from snapshots", async t => {
     live.closeSettingList("permission_mode");
   });
 
+  await t.test("each choice says whether it is wider than the permissions of now", async () => {
+    calls.length = 0;
+    const read = { id: ":read-only", label: "Read only", full_access: false, wider: false };
+    const work = { id: ":workspace", label: "Workspace", full_access: false, wider: true };
+    const offers = (...choices) => ({ settingOffers: { permission_mode: { id: "modes", choices } } });
+    const wider = value => live.offerOf({ ...state, ...offers({ ...read, wider: value }) }, "permission_mode").choices[0].wider;
+    assert.deepEqual([undefined, null, 0, "no", true, false].map(wider), [true, true, true, true, true, false],
+      "without a clear no it counts as wider");
+    assert.equal(live.offerOf({ ...state, settingOffers: { model: { id: "m", choices: [old] } } }, "model").choices[0].wider, false);
+
+    respond = async () => "sent";
+    await snapshot({ context: { model: "Old", permission_mode: ":read-only" }, ...offers(read, work) });
+    await draw("permission_mode", true);
+    await press("Workspace");
+    assert.equal(calls.length, 0, "the first press only asks");
+    assert.match(host.textContent, /Wider than now\. Change the permissions to Workspace\?/);
+    await snapshot(offers(read, { ...work, wider: false }));
+    assert.equal(button("Cancel"), undefined, "the question was about something else");
+    await draw("permission_mode", true);
+    await press("Workspace");
+    assert.match(host.textContent, /Change the permissions to Workspace\?/);
+    assert.doesNotMatch(host.textContent, /ider than now/);
+
+    // The words are sure only between two built-in profiles; anywhere else only that access may grow.
+    const words = (id, raw) => live.widerWords({ id, wider: true }, { raw });
+    assert.equal(words(":danger-full-access", ":workspace"), "Wider than now.");
+    assert.equal(words(":read-only", "own"), "May give broader access.");
+    assert.equal(words("own", ":danger-full-access"), "May give broader access.");
+    assert.equal(words("own", "other"), "May give broader access.");
+
+    // The session offers permissions and does not say which it has. An older value of the list of chats does not count.
+    session.context.permission_mode = ":danger-full-access";
+    await snapshot({ context: { model: "Old" }, ...offers({ ...read, wider: true }, work) });
+    await draw("permission_mode", true);
+    assert.equal(buttons()[0].textContent, "Not known");
+    await press("Read only");
+    assert.match(host.textContent, /May give broader access: the present permissions are not known\. Change the permissions/);
+    await press("Change to Read only");
+    assert.deepEqual(calls.pop(),
+      { session: "chat", field: "permission_mode", offer: "modes", choice: ":read-only", confirmed: true });
+    assert.equal(status(), "The session took the change. Look at the value here or in the terminal.");
+    assert.equal(buttons()[0].textContent, "Not known", "the choice that was sent is not a report");
+
+    // A value that is no longer known is not the report of a change.
+    await snapshot({ context: { model: "Old", permission_mode: ":read-only" }, ...offers(read, work) });
+    await draw("permission_mode", true);
+    await press("Workspace");
+    await press("Change to Workspace");
+    await snapshot({ context: { model: "Old" }, ...offers({ ...read, wider: true }, work) });
+    assert.equal(status(), "Asked the session. Waiting for its answer.");
+    await snapshot({ context: { model: "Old", permission_mode: ":workspace" }, ...offers(read, work) });
+    assert.equal(status(), "Now: Workspace");
+
+    // The session's own words stand in the place of the general ones.
+    const own = { id: "own", label: "Own", full_access: true, wider: true, warning: "It is not known here." };
+    await snapshot(offers(read, own));
+    await draw("permission_mode", true);
+    await press("Own");
+    assert.match(host.textContent, /It is not known here\. Change to Own\?/);
+    assert.doesNotMatch(host.textContent, /everything without asking/);
+    session.context.permission_mode = "default";
+  });
+
   await t.test("answers and timeout leave the reported value alone", async () => {
-    await snapshot({ context: { model: "Old" } });
+    await snapshot({ context: { model: "Old" }, settingOffers: { model: offer } });
     for (const [answer, expected] of [
       ["busy", "Wait until the agent finishes."],
       ["refused", "The change was not made."],

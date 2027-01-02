@@ -65,108 +65,58 @@ test("keyboard resize fits the shell and keeps the latest message visible while 
   assert.equal(conversationHistory.scrollTop, 300);
 });
 
-// --- The edges of the page, computed from the stylesheets. tests/test_room_menu.js measures the same in a browser. ---
+// What each device says in its `userAgent`, how many touch points it has, and whether the page stays still on focus.
+const devices = [
+  ["an iPhone", "Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+    + "Version/17.2 Mobile/15E148 Safari/604.1", 5, true],
+  // An iPad of today says "Macintosh"; more than one touch point says it has a finger.
+  ["an iPad that names itself a Mac", "Mozilla/5.0 (Macintosh; Intel Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+    + "Version/17.2 Safari/605.1.15", 5, true],
+  // Android would lose its two-finger zoom, so its tag stays as it is.
+  ["an Android phone", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 "
+    + "Mobile Safari/537.36", 5, false],
+  // One touch point is a mouse or a trackpad, not a finger, so the count has to be more than one.
+  ["a Mac with one touch point", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+    + "Version/17.2 Safari/605.1.15", 1, false],
+  ["a Mac", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+    + "Version/17.2 Safari/605.1.15", 0, false],
+];
 
-const read = name => fs.readFileSync(path.join(web, name), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-
-// The bodies of the rules with exactly this selector, in the order of the file.
-function bodies(name, selector) {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return Array.from(read(name).matchAll(new RegExp(`(?:^|\\n)[ ]*${escaped} \\{([^}]*)\\}`, "g")), ([, body]) =>
-    Object.fromEntries(body.split(";").filter(line => line.trim()).map(line => {
-      const colon = line.indexOf(":");
-      return [line.slice(0, colon).trim(), line.slice(colon + 1).trim()];
-    })));
-}
-
-// The parts of a shorthand. A space inside brackets parts nothing.
-function parts(value) {
-  let depth = 0;
-  const list = [""];
-  for (const character of value) {
-    depth += (character === "(") - (character === ")");
-    if (!depth && /\s/.test(character)) list.push("");
-    else list[list.length - 1] += character;
+test("an iPhone or an iPad leaves the page as it is on the focus, and every other device keeps its tag", () => {
+  // The tag of the page itself (index.html), as the function finds it.
+  const tag = html.match(/<meta name="viewport" content="([^"]+)">/)[1];
+  const rest = tag.split(",").map(part => part.trim());
+  assert.ok(rest.includes("viewport-fit=cover"), "the page reaches under a notch");
+  assert.ok(rest.includes("interactive-widget=resizes-content"), "the keyboard resizes the content");
+  const script = declarations(["stopZoomOnFocus"]);
+  for (const [name, userAgent, maxTouchPoints, held] of devices) {
+    const meta = {
+      content: tag,
+      getAttribute: attribute => attribute === "content" ? meta.content : null,
+      setAttribute: (attribute, value) => { meta.content = value; },
+    };
+    const context = {
+      navigator: { userAgent, maxTouchPoints },
+      document: { querySelector: selector => selector === 'meta[name="viewport"]' ? meta : null },
+    };
+    // Twice, so the second call has nothing to add.
+    vm.runInNewContext(`${script}\nstopZoomOnFocus(); stopZoomOnFocus();`, context);
+    const parts = meta.content.split(",").map(part => part.trim());
+    // Once, and not twice: the count sees a duplicate that `includes` would hide.
+    assert.equal(parts.filter(part => part.startsWith("maximum-scale")).length, held ? 1 : 0, name);
+    // Everything else in the tag stays, in its place.
+    assert.deepEqual(parts.filter(part => !part.startsWith("maximum-scale")), rest, name);
   }
-  return list.filter(Boolean);
-}
-
-// A page as { px }, which gives a length in pixels at the standard text size.
-function pageOf({ full = false, installed = full, width = 390, safe = {} } = {}) {
-  const [base, corners, above] = bodies("shell/layout.css", ":root");
-  const bar = bodies("shell/app.css", ":root").find(body => "--bar-height" in body);
-  const names = { ...bar, ...base, ...installed && corners, ...full && above, ...bodies("room-feed/room-feed.css", ".conversation")[0] };
-  const px = value => {
-    let text = value;
-    while (text.includes("var(")) {
-      text = text.replace(/var\((--[a-z-]+)\)/g, (_, name) => {
-        assert.ok(name in names, `${name} is not set`);
-        return `(${names[name]})`;
-      });
-    }
-    text = text.replace(/env\(safe-area-inset-([a-z]+), 0px\)/g, (_, side) => `${safe[side] ?? 0}px`)
-      .replace(/(\d*\.?\d+)(px|rem|vw)\b/g, (_, count, unit) => String(count * { px: 1, rem: 16, vw: width / 100 }[unit]));
-    const result = vm.runInNewContext(text, { max: Math.max, min: Math.min, calc: sum => sum,
-      clamp: (low, middle, high) => Math.max(low, Math.min(middle, high)) });
-    return Math.round(result * 100) / 100;
+  // A page with no viewport tag has nothing to change, and the call does not throw.
+  const bare = {
+    navigator: { userAgent: devices[0][1], maxTouchPoints: devices[0][2] },
+    document: { querySelector: () => null },
   };
-  return { px };
-}
-
-const BUTTON = 44;
-
-// The space of the controls of a one-to-one chat from the edges, without the safe areas that the page itself keeps free.
-function chatEdges(options = {}) {
-  const { px } = pageOf(options);
-  const [topbar] = bodies("sessions/sessions.css", ".topbar");
-  const [top, side, bottom] = parts(topbar.padding).map(px);
-  const [narrow, wide] = bodies("shell/layout.css", ".conversation-footer");
-  const [typing] = bodies("shell/layout.css", ".conversation-footer:has(#message:focus)");
-  const [column] = bodies("messages/messages.css", ".events, .conversation-footer");
-  return {
-    top: Math.round((top + (px(topbar["min-height"]) - top - bottom - BUTTON) / 2) * 100) / 100,
-    // The icon counts at the side, not the space for the finger around it.
-    side: Math.round((side + px(".7rem")) * 100) / 100,
-    boxSide: px(column["padding-inline"]),
-    below: px(((options.width ?? 390) <= 704 ? narrow : wide)["padding-bottom"]),
-    typing: px(typing["padding-bottom"]),
-  };
-}
-
-const drawerEdges = options => parts(bodies("shell/layout.css", ".drawer-panel")[0].padding).map(pageOf(options).px);
-
-test("a tab keeps the edges that it had", () => {
-  assert.deepEqual(chatEdges(), { top: 4, side: 12, boxSide: 12, below: 0, typing: 0 });
-  assert.deepEqual(chatEdges({ width: 1280 }), { top: 4, side: 12, boxSide: 12, below: 13.6, typing: 0 });
-  assert.deepEqual(drawerEdges(), [12, 12, 12, 12]);
-});
-
-test("in full screen a one-to-one chat and the drawer keep clear of the round corners", () => {
-  assert.deepEqual(chatEdges({ full: true }), { top: 20, side: 20, boxSide: 20, below: 18, typing: 18 });
-  assert.deepEqual(drawerEdges({ full: true }), [18, 20, 18, 20]);
-  const installed = chatEdges({ installed: true });
-  assert.deepEqual([installed.top, installed.side], [4, 20], "an installed page starts below the status bar");
-  // The larger one of the least space and the safe area counts, never both together.
-  const { below, top } = chatEdges({ full: true, safe: { bottom: 34, top: 47 } });
-  assert.deepEqual([below, top], [34, 4]);
-  assert.equal(chatEdges({ full: true, safe: { left: 44 } }).side, 20, "the other side has corners too");
-  assert.equal(pageOf({ full: true, safe: { left: 44, right: 44 } }).px("var(--corner-side)"), 0);
-});
-
-test("the safe areas stay free at every width, in a tab too", () => {
-  const safe = { top: 0, right: 44, bottom: 34, left: 44 };
-  for (const full of [false, true]) {
-    for (const width of [390, 667, 844]) assert.equal(chatEdges({ full, width, safe }).below, 34, `${width} px`);
-    const [, , bottom, left] = drawerEdges({ full, safe });
-    assert.deepEqual([bottom, left], [34, 44]);
-  }
-  assert.equal(drawerEdges({ safe: { top: 47 } })[0], 47);
-});
-
-test("a room takes the space for the corners from the same place", () => {
-  const [base] = bodies("room-feed/room-feed.css", ".conversation");
-  const spaces = full => ["--room-side", "--room-top", "--room-gap"].map(name => pageOf({ full }).px(base[name]));
-  assert.deepEqual(spaces(false), [12, 0, 8]);
-  assert.deepEqual(spaces(true), [20, 16, 20]);
-  assert.equal(bodies("room-feed/room-feed.css", ".conversation").at(-1)["--room-bottom"], "var(--corner-bottom)");
+  vm.runInNewContext(`${script}\nstopZoomOnFocus();`, bare);
+  // The page starts it: settings/index.js takes the name from ui-settings.js and calls it beside the rest of the fit.
+  // Without the name in the import the module fails to load, or the call finds no such name and the settings never
+  // start, so both lines are read from the file itself (`moduleScript` and `appSource` take the import lines out).
+  const start = fs.readFileSync(path.join(web, "settings/index.js"), "utf8");
+  assert.match(start, /^import \{[^}]*\bstopZoomOnFocus\b[^}]*\} from "\.\/ui-settings\.js";$/m);
+  assert.match(start, /^  fitVisibleViewport\(\);\n  stopZoomOnFocus\(\);$/m);
 });

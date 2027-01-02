@@ -266,9 +266,10 @@ between, the page says: "Made. Now sign in with it once, so that we know it work
 
 **A touch** is a small dialog of ours, "Confirm it is you: allow Garden and Desk to join", then the system's sheet.
 **Devices.** "Your passkeys", each with its name, "syncs" or "this device only", the last day of use and "Remove"
-(the last one shows "Removed with `parlor-room key`"). Under them "Add a device": after the touch, a square code to
-scan, the link as text with "Copy", and "Works once, for ten minutes." **The lost phone,** in `docs/sign-in.md`, is
-three pictures: the terminal with `parlor-room key` and its question; the printed link; the page "Make a passkey".
+(the last one shows "Last passkey. Remove with `parlor-room key` command"). Under them "Add a device": after the
+touch, a square code to scan, the link as text with "Copy", and "Works once, for ten minutes." **The lost phone,**
+in `docs/sign-in.md`, is three pictures: the terminal with `parlor-room key` and its question; the printed link; the
+page "Make a passkey".
 
 ## 12. Failure cases and tries
 

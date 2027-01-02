@@ -1,6 +1,6 @@
 // Who uses this page, and what that person may do. This slice only decides what the page offers, and protects nothing: the
 // server checks each request by itself. When the person changes or signs out, this file empties the page: it loads again.
-import { browserSession, browserStorage } from "../lib/device-prefs.js";
+import { browserSession, browserStorage, clearDrafts, moveChatDrafts } from "../lib/device-prefs.js";
 import { request } from "./api.js";
 import { createSlice, getState } from "./store.js";
 import { currentView } from "./view.js";
@@ -76,16 +76,30 @@ function show(answer) {
   setMe({ ...answer, label: answer.label ?? "", mail: answer.mail ?? [], devices: answer.devices ?? [] });
 }
 
-// Runs before any room is drawn. Posts of another person go, and so do posts that nobody is named for: a request that
-// ended while the page was closing can have written one after `forget`.
+// Runs before any room is drawn. Posts and saved drafts of another person go, and so do any that nobody is named for:
+// a request that ended while the page was closing can have written one after `forget`.
 function keepOwnPosts() {
+  let ownTab;
   try {
     const session = browserSession();
-    if (session?.getItem(WHOSE) === known) return;
-    session?.clear();
-    session?.setItem(WHOSE, known);
+    if (session?.getItem(WHOSE) === known) {
+      ownTab = session;
+    } else if (session) {
+      session.clear();
+      session.setItem(WHOSE, known);
+    }
   } catch {
     // Storage can be turned off. It then holds nothing.
+  }
+  try {
+    const storage = browserStorage();
+    if (storage && storage.getItem(WHOSE) !== known) {
+      clearDrafts(storage);
+      storage.setItem(WHOSE, known);
+    }
+    if (ownTab && storage) moveChatDrafts(ownTab, storage);
+  } catch {
+    // As above.
   }
 }
 
@@ -101,6 +115,13 @@ function forgetPairOrder() {
 
 function forget() {
   forgetPairOrder();
+  const storage = browserStorage();
+  clearDrafts(storage);
+  try {
+    storage?.removeItem(WHOSE);
+  } catch {
+    // As above.
+  }
   try {
     browserSession()?.clear();
   } catch {
@@ -126,6 +147,31 @@ function tabs() {
 export function signedOut() {
   forget();
   tabs()?.postMessage(SIGNED_OUT);
+}
+
+// Signs out this browser: asks the server to end its cookie, clears all local drafts and reloads to the sign-in screen.
+export async function signOut() {
+  try {
+    await request("/api/logout", {});
+  } catch (error) {
+    // Without a cookie this device is signed out already.
+    if (error.status !== 401) throw error;
+  }
+  // No draft is offered for recovery, because the next person at this computer would read it.
+  const { element, upcalls } = await import("./legacy-dom.js");
+  upcalls("endSession").endSession();
+  element("settings-dialog")?.close();
+  clearDrafts(browserStorage());
+  try {
+    // A room message that was not confirmed waits here, with its text, for a reload of the tab.
+    sessionStorage.clear();
+  } catch {
+    // Storage can be turned off. It then holds nothing.
+  }
+  // Room drafts, images and requests on their way live in other modules. A reload drops them all, and the page then
+  // starts at its sign-in screen. The address loses the name of the open chat first.
+  window.history.replaceState(null, "", window.location.pathname);
+  window.location.reload();
 }
 
 // A link was used, so another person can be here now. The other tabs ask the server, and stay as they are for the same one.

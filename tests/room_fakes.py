@@ -37,8 +37,8 @@ NOW = 1797724800.0
 
 @dataclass(frozen=True)
 class RoomRecord(RoomConfig):
-    """A `RoomConfig` with the room kind of the design, section 2.3, which `operator_post` reads. It works before
-    and after design task 35 gives `RoomConfig` that field."""
+    """A `RoomConfig` with the room kind of the design, section 2.3, which `operator_post` reads: `local`
+    until a test names another one."""
 
     kind: str = "local"
 

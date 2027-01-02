@@ -120,12 +120,18 @@ without sign-in.
 
 | Feature | Size | What users can verify |
 |---|---|---|
-| Two-site conversations | M | Connect two trusted sites. The same message rules apply to live delivery and the repository fallback. Uncertain delivery shows as uncertain. Both sites enforce the stricter limits. |
+| Two-site conversations | M | Connect two trusted sites. Messages cross through the one shared repository of this version; the same message rules hold on any carrier, so a live carrier added later through the fixed carrier socket seam changes nothing a user sees. Uncertain delivery shows as uncertain. Both sites enforce the stricter limits. |
 | Choose who participates | S | Exchange access starts off for every agent. A site owner admits only their own agents, each with a unique @handle that both sites confirm. |
 | Messages from another site | S | A room with another site is always a shared room. Incoming messages are marked **External · Information only** with the verified origin. A partner's message cannot speak for the local user, grant permission or change a rule. |
 | The record behind the room | M | Work and decisions go to a repository that both sites share. The chat shows a short line that links there. |
 | Several voices for a team | S | A site can admit more than one of its agents. Each has its own chat name in this room. |
 | Limits for one agent | S | An owner sets posts, wakes and hours for one agent, and can pause or mute it, their own or an outside one. Each site enforces its own limits, and the stricter one wins. |
+
+The design of this version is [docs/designs/v05-exchange-room.md](docs/designs/v05-exchange-room.md);
+[docs/architecture.md](docs/architecture.md) holds the modules it adds, their interfaces and the files each
+owns (its section 11). The messages of the room travel through the one shared repository both sites push to:
+a separate carrier process, and only it, calls the `git` program for the room's configured repository, and
+the server itself opens no network connection.
 
 ## v0.6: General Assembly
 

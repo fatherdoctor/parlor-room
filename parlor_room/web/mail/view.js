@@ -2,7 +2,7 @@
 // read here. Nothing in this file writes to the server, and no text of a mail goes to another part of the page.
 import { request } from "../core/api.js";
 import { upcalls } from "../core/legacy-dom.js";
-import { me } from "../core/me.js";
+import { can, me } from "../core/me.js";
 import { getState, useStore } from "../core/store.js";
 import { closeStream, connectSession, source } from "../core/stream.js";
 import { closeView, currentView, openView } from "../core/view.js";
@@ -30,7 +30,7 @@ const when = seconds => Number.isFinite(seconds) ? dateWords.format(seconds * 10
 // Who reads, and what that person may read. Null is a person with no mailbox.
 function personOf(state) {
   const { account, mail } = me(state);
-  return mail?.length ? JSON.stringify([account, mail]) : null;
+  return can("read", state) && mail?.length ? JSON.stringify([account, mail]) : null;
 }
 
 // --- The answers of the three routes (docs/designs/card-172.md, section 7.3) ---
@@ -86,7 +86,18 @@ function createReader(person, draw) {
     if (!error) return take(answer);
     // The session list knows what to do when the device is signed out, and keeps the drafts.
     if (error.status === 401) void refreshSessionSummaries();
-    set({ busy: "", trouble: error.status === 409 ? "refresh" : trouble });
+    const said = error.status === 409 ? "refresh" : trouble;
+    set({ busy: "", trouble: said });
+    if (kind === "item" && error.status !== 401) loadTyped(said);
+  }
+
+  // A message can be opened before the list for the typed words was asked. That list is loaded when the view is back at
+  // the rows, and `trouble` stays beside it.
+  function loadTyped(trouble = null) {
+    const { pair, status, search, list } = view;
+    if (JSON.stringify(list?.query) === JSON.stringify({ pair, status, search })) return;
+    load();
+    set({ trouble });
   }
 
   // The first page for the present mailbox, filter and search, or the page after the last row.
@@ -141,6 +152,7 @@ function createReader(person, draw) {
       waiting = setTimeout(load, SEARCH_WAIT_MS);
     },
     open(id) {
+      clearTimeout(waiting);
       drop("pairs", "list");
       set({ busy: "item", trouble: null });
       const params = new URLSearchParams({ pair: view.pair, item: id });
@@ -148,6 +160,7 @@ function createReader(person, draw) {
     },
     back() {
       set({ open: null });
+      loadTyped();
     },
     stop() {
       clearTimeout(waiting);
@@ -193,7 +206,11 @@ function listWords({ list, busy, trouble }) {
   if (failed.length) words.push(`This folder could not be read: ${failed.map(name => FILTER_WORDS[name] ?? name).join(", ")}.`);
   if (incomplete) words.push("This list is not complete.");
   if (leftOut) words.push(`Files that cannot be shown: ${leftOut}.`);
-  if (!words.length && !rows.length && !cursor) words.push(query.search ? "No mail with this text." : "No mail.");
+  // A message that could not be read says nothing about the list. Any other trouble does.
+  const listStands = !busy && (!trouble || trouble === "item");
+  if (listStands && !failed.length && !incomplete && !leftOut && !rows.length && !cursor) {
+    words.push(query.search ? "No mail with this text." : "No mail.");
+  }
   return words;
 }
 
@@ -237,7 +254,13 @@ function Message({ item, onBack }) {
 
 function leave() {
   closeView();
-  document.getElementById("open-menu")?.focus();
+  // On a fresh phone page the rail returns when the mail view leaves the page.
+  requestAnimationFrame(() => {
+    const rail = document.getElementById("session-rail");
+    if (!rail.getClientRects().length) document.getElementById("open-sessions").click();
+    const list = document.querySelector("#session-drawer[open]") ?? rail;
+    list.querySelector(".mail-entry button")?.focus();
+  });
 }
 
 function Mail({ person }) {
@@ -314,7 +337,10 @@ function OpenMail({ person }) {
 
 export function MailMenuItem() {
   const granted = useStore(personOf) !== null;
-  return granted ? html`<button type="button" id="open-mail" role="menuitem" onClick=${() => openView("mail")}>Mail</button>` : null;
+  return granted ? html`<button type="button" class="secondary" onClick=${event => {
+    event.currentTarget.closest("dialog")?.close();
+    openView("mail");
+  }}>Mail</button>` : null;
 }
 
 export function MailView() {

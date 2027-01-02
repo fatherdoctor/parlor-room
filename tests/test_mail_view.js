@@ -82,8 +82,8 @@ async function withPage(run, { list = () => ({ rows: rows(1, 3) }), item = () =>
       openStreams: () => page.evaluate(() => window.streams.filter(stream => !stream.closed).map(({ url }) => url)),
       focused: () => page.evaluate(() => document.activeElement.textContent.trim()),
       openMail: async () => {
-        await page.locator("#open-menu").click();
-        await page.getByRole("menuitem", { name: "Mail", exact: true }).click();
+        if (width <= 704) await page.locator("#open-sessions").click();
+        await page.getByRole("button", { name: "Mail", exact: true }).click();
         await view.waitFor();
         await until(() => view.locator('[aria-busy="false"]').count(), "the first answer");
       },
@@ -97,19 +97,21 @@ async function withPage(run, { list = () => ({ rows: rows(1, 3) }), item = () =>
 }
 
 test("the entry stands only for a person with a mailbox, and the view goes with the last one", async () => {
-  await withPage(async ({ page, become, view, openMail, openStreams, asked }) => {
-    const entry = page.getByRole("menuitem", { name: "Mail", exact: true });
-    await page.locator("#open-menu").click();
-    await page.getByRole("menuitem", { name: "Theme" }).waitFor();
-    assert.equal(await entry.count(), 0);
-    assert.equal(asked.length, 0);
-    await page.keyboard.press("Escape");
-    await become(person("kite"));
-    await openMail();
-    await become(person("kite", []));
-    await view.waitFor({ state: "detached" });
-    await until(async () => (await openStreams()).length === 1, "the chat connects again");
-  }, { who: person("kite", []) });
+  for (const width of [390, 1280]) {
+    await withPage(async ({ page, become, view, openMail, openStreams, asked }) => {
+      const entry = page.getByRole("button", { name: "Mail", exact: true });
+      if (width <= 704) await page.locator("#open-sessions").click();
+      assert.equal(await entry.count(), 0);
+      assert.equal(asked.length, 0);
+      if (width <= 704) await page.keyboard.press("Escape");
+      await become(person("kite"));
+      await openMail();
+      assert.equal(await page.locator("#session-drawer").isVisible(), false);
+      await become(person("kite", []));
+      await view.waitFor({ state: "detached" });
+      await until(async () => (await openStreams()).length === 1, "the chat connects again");
+    }, { width, who: person("kite", []) });
+  }
 });
 
 test("a slow answer for what was chosen before does not replace the present list", async () => {
@@ -157,6 +159,41 @@ test("fast typing asks once, for the last text", async () => {
   }, { list: ({ search = "" }) => ({ rows: [row(1, { title: search })] }) });
 });
 
+test("a message pressed right after typing opens, and the list for the typed words comes after it", async () => {
+  const cases = [
+    ["read", { ...row(1), body: "Hello" }],
+    ["refused", { refused: 503, error: "unavailable" }],
+    ["empty", { refused: 503, error: "unavailable" }],
+  ];
+  for (const [name, answer] of cases) {
+    await withPage(async ({ view, button, note, openMail, titles, asked }) => {
+      await openMail();
+      const before = asked.length;
+      // Both in one step, so the wait of the search cannot end between them.
+      await view.evaluate(node => {
+        const field = node.querySelector('input[type="search"]');
+        field.value = "kettle";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        node.querySelector(".mail-row").click();
+      });
+      if (name === "read") await button("Back").click();
+      if (name === "empty") {
+        await note.getByText("No mail with this text.").waitFor({ timeout: 5000 });
+        assert.deepEqual(await titles(), []);
+      } else {
+        await until(async () => (await titles()).join() === "Kettle", `${name}: the list for the typed words`);
+      }
+      assert.equal(/could not be read/.test(await note.textContent()), name !== "read", name);
+      assert.deepEqual(asked.slice(before).map(([route, { search }]) => [route, search]),
+        [["/api/mail/item", undefined], ["/api/mail/list", "kettle"]], name);
+    }, {
+      list: ({ search }) => ({ rows: search ? (name === "empty" ? [] : [row(1, { title: "Kettle" })]) : rows(1, 3) }),
+      // Slower than the wait of the search.
+      item: async () => { await pause(500); return answer; },
+    });
+  }
+});
+
 test("markup in a title and in a text is text", async () => {
   const title = '<img src="https://pictures.example.org/a.png" onerror="alert(1)"> **bold**';
   const body = `${title}\n<script>alert(1)</script>\n[a link](https://example.org/) https://example.org/ ![x](https://example.org/x.png)`;
@@ -190,6 +227,18 @@ test("an empty, an incomplete and a failed folder have different words", async (
       assert.equal((await titles()).length, count, label);
     }, { list: () => answer });
   }
+});
+
+test("a failed Refresh of an empty folder does not say that there is no mail", async () => {
+  let refused = false;
+  await withPage(async ({ button, note, openMail }) => {
+    await openMail();
+    assert.match(await note.textContent(), /No mail/);
+    refused = true;
+    await button("Refresh").click();
+    await note.getByText("This folder could not be read.").waitFor({ timeout: 5000 });
+    assert.doesNotMatch(await note.textContent(), /No mail/);
+  }, { list: () => refused ? { refused: 503, error: "unavailable" } : { rows: [] } });
 });
 
 for (const width of [1280, 360]) {
@@ -290,9 +339,7 @@ test("by keyboard only: open Mail, read a message, go back, search and close", a
       }
       assert.fail(`no way to "${name}"`);
     };
-    await page.locator("#open-menu").focus();
-    await page.keyboard.press("Enter");
-    await until(async () => await focused() === "Text size", "the menu");
+    await page.locator("#session-list [data-session]").last().focus();
     await tabTo("Mail");
     await page.keyboard.press("Enter");
     await view.locator(".mail-row").first().waitFor();
@@ -313,6 +360,6 @@ test("by keyboard only: open Mail, read a message, go back, search and close", a
     await tabTo("Close", "Shift+Tab");
     await page.keyboard.press("Enter");
     await view.waitFor({ state: "detached" });
-    assert.equal(await page.evaluate(() => document.activeElement.id), "open-menu");
+    await until(() => page.getByRole("button", { name: "Mail", exact: true }).evaluate(node => node === document.activeElement), "focus returns to Mail");
   }, { list: ({ search }) => ({ rows: search ? [row(1, { title: "Kettle" })] : rows(1, 3) }) });
 });

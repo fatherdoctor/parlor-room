@@ -95,10 +95,8 @@ export function PitchCard({ roomId, member, pitch, save }) {
     setNote("");
     try {
       const { name, look } = pitch;
-      // The route takes all three values. A pitch has no face, so the agent keeps its own.
-      await (save ? save({ name, look }) : request("/api/room/profile", {
-        room: roomId, member: member.id, name, look, face: member.profile?.face ?? null,
-      }));
+      // Only the name and the color. The server keeps a value that is not sent, so the face stays as it is stored there.
+      await (save ? save({ name, look }) : request("/api/room/profile", { room: roomId, member: member.id, name, look }));
       setDone(true);
     } catch (error) {
       setNote(refusal(error));
@@ -116,6 +114,7 @@ export function PitchCard({ roomId, member, pitch, save }) {
         <p class="pitch-from">For ${text(member.label) ?? member.id}${text(member.handle) && ` @${member.handle}`}</p>
         <p>Color: ${pitch.look}</p>
         ${pitch.voice && html`<p>Voice: ${pitch.voice}</p>`}
+        <p>Only the name and the color are used.</p>
       </div>
       <button type="button" class="secondary" aria-disabled=${used ? "true" : undefined} onClick=${use}>Use ${pitch.name}</button>
       <p class="pitch-note" role="status">${used ? `${pitch.name} is now used.` : note}</p>

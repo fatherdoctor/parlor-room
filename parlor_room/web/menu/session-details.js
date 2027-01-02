@@ -4,7 +4,7 @@
 // one layout and differ only in which facts appear.
 // A fact is a button only while the session offers other values, or an answer waits to be seen (live-settings.js).
 import {
-  followSettings, openSettingList, permissionLabel, reportedContext, settingOpens, settingText,
+  NOT_KNOWN, followSettings, openSettingList, permissionLabel, reportedContext, settingOpens, settingText,
 } from "./live-settings.js";
 
 const FIELDS = [
@@ -31,14 +31,13 @@ const ICONS = Object.freeze({
 export function contextChips(session, state) {
   if (!session) return [];
   const context = reportedContext(session, state);
-  context.permission_mode = permissionLabel(context.permission_mode);
+  context.permission_mode = permissionLabel(context.permission_mode, session.provider);
   return FIELDS.map(([key, label]) => ({ key, label, value: settingText(context[key]) })).filter(chip => chip.value);
 }
 
 export function detailRows(session, state, status) {
   return [
     ["Chat", session.label],
-    ["Provider", session.provider ?? "Unknown"],
     ["Status", status],
     ["Messages", session.send ? "From this page" : "From the terminal only"],
     ["Approvals", session.approvals ? "On this page" : "In the terminal"],
@@ -55,7 +54,7 @@ function shortModel(name) {
 // The one line for a phone. The branch is last, because the end of a long line is cut.
 export function phoneLine(chips) {
   const { model, effort, permission_mode: mode, branch } = Object.fromEntries(chips.map(chip => [chip.key, chip.value]));
-  return [model && shortModel(model), effort, mode !== permissionLabel("default") && mode, branch]
+  return [model && shortModel(model), effort, ![permissionLabel("default"), NOT_KNOWN].includes(mode) && mode, branch]
     .filter(Boolean).join(" · ");
 }
 

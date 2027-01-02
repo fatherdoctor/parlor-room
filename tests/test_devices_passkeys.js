@@ -1,6 +1,6 @@
 // Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
-// Settings, "Devices": the person's passkeys, and "Add a device" with its touch and its link. The test plays the server
-// and `navigator.credentials`, and no request leaves it. All people, devices and links are invented.
+// Settings, "Devices": one box per device in passkey mode, and "Add a device" with its touch and its link. The test
+// plays the server and `navigator.credentials`, and no request leaves it. All people, devices and links are invented.
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { chromium } = require("playwright");
@@ -15,11 +15,11 @@ const TOUCH = { status: 401, json: { error: "touch_needed", publicKey: {
 } } };
 const person = (extra = {}) => ({
   account: "kite", label: "Kite", role: "viewer", revision: 1, capabilities: ["read"], mail: [],
-  devices: [{ id: "here", issued: 1764763200, last_used_day: "2025-12-20", this_device: true }], ...extra,
+  devices: [{ id: "here", issued: 1764763200, last_used_day: "2025-12-20", name: "iPhone", kind: "phone", passkey: "p1", this: true, this_device: true }], ...extra,
 });
 const PASSKEYS = [
-  { id: "p1", label: "<b>Phone</b>", syncs: true, made: 1764763200, last_used_day: "2020-12-20", this: true },
-  { id: "p2", label: "Garden laptop", syncs: false, made: 1764763200, last_used_day: "2020-11-03", this: false },
+  { id: "p1", label: "<b>Phone</b>", syncs: true, made: 1764763200, last_used_day: "2020-12-20", kind: "phone", this: true },
+  { id: "p2", label: "Garden laptop", syncs: false, made: 1764763200, last_used_day: "2020-11-03", kind: "computer", this: false },
 ];
 const withPasskeys = () => person({ mode: "passkey", passkeys: PASSKEYS });
 
@@ -66,15 +66,15 @@ async function withDevices(run, { me = withPasskeys(), answer = () => undefined,
     await page.goto(`${origin}/`);
     const dialog = page.locator("#settings-dialog");
     // The person and the list of chats are both there.
-    await dialog.locator(".device").first().waitFor({ state: "attached" });
+    await dialog.locator(".dv").first().waitFor({ state: "attached" });
     await page.waitForFunction(() => document.body.textContent.includes("Quarry"));
     const openSettings = async () => {
-      await page.locator("#open-menu").click();
-      await page.locator("#open-settings").click();
+      if (!await page.locator("#rail-settings").isVisible()) await page.locator("#open-sessions").click();
+      await page.locator("#rail-settings").click();
       if (width >= 705) {
         await dialog.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Devices" }).click();
       }
-      await dialog.locator(".device").first().waitFor();
+      await dialog.locator(".dv").first().waitFor();
     };
     await openSettings();
     const button = dialog.getByRole("button", { name: "Add a device" });
@@ -94,18 +94,16 @@ async function withDevices(run, { me = withPasskeys(), answer = () => undefined,
   }
 }
 
-test("each passkey has its name, whether it syncs, and the day of its last use", async () => {
+test("each device is one box with its name, state, and buttons, and Add a device stands at the top", async () => {
   await withDevices(async ({ dialog, button }) => {
-    const rows = dialog.getByRole("list", { name: "Your passkeys" }).getByRole("listitem");
+    const rows = dialog.getByRole("list", { name: "Devices", exact: true }).getByRole("listitem");
     const words = await rows.allTextContents();
     assert.equal(words.length, 2);
-    for (const [index, parts] of [["<b>Phone</b>", "syncs", "2020", "20"], ["Garden laptop", "this device only", "2020", "3"]].entries()) {
-      for (const part of parts) assert.ok(words[index].includes(part), `${part}: ${words[index]}`);
-    }
-    assert.ok(!words[1].includes("syncs"));
-    assert.deepEqual(words.map(row => row.includes("in use here")), [true, false]);
+    assert.match(words[0], /<b>Phone<\/b>.*You are here.*Signed in now/);
+    assert.match(words[1], /Garden laptop.*Signed out\. Its passkey still works\. Last used .*2020/);
+    assert.equal(await dialog.getByText("Your passkeys").count(), 0);
     assert.equal(await button.count(), 1);
-    assert.equal(await dialog.getByRole("list", { name: "Devices", exact: true }).getByRole("listitem").count(), 1, "the devices stay below");
+    await dialog.getByText("The devices that can open Parlor as you.").waitFor();
   });
 });
 
@@ -145,7 +143,7 @@ test("the link goes when Settings closes, when its time ends, and when the ident
   const change = (page, extra) => page.evaluate(async value => (await import("/core/me.js")).setMe(value), { ...withPasskeys(), ...extra });
   const cases = {
     "Settings closes": [600, async ({ dialog }) => dialog.getByRole("button", { name: "Close settings" }).click()],
-    "the time ends": [3,async ({ dialog }) => dialog.getByRole("button", { name: "Copy", exact: true }).focus()],
+    "the time ends": [3, async ({ dialog }) => dialog.getByRole("button", { name: "Copy", exact: true }).focus()],
     "another person": [600, ({ page }) => change(page, { account: "moss" })],
     "another revision": [600, ({ page }) => change(page, { revision: 2 })],
     "a refused request": [600, ({ page }) => page.evaluate(async () => (await import("/sessions/ui-sessions.js")).accessRequired())],
@@ -200,8 +198,7 @@ test("in link mode one line stands in the place of the button, and a server from
     await withDevices(async ({ dialog, button }) => {
       const name = JSON.stringify(extra);
       assert.equal(await button.count(), 0, name);
-      assert.equal(await dialog.getByText("Your passkeys").count(), 0, name);
-      assert.equal(await dialog.locator(".device").count(), 1, name);
+      assert.equal(await dialog.locator(".dv").count(), 1, name);
       if (line) assert.equal(await dialog.getByText(line).count(), 1, name);
       else assert.equal(await dialog.getByText(/passkey/i).count(), 0, name);
     }, { me: person(extra) });
@@ -212,6 +209,7 @@ test("a refusal is words under the button, and a cancelled touch says nothing", 
   const refuse = (status, error) => () => ({ status, json: { error } });
   for (const [name, answer] of [
     ["link mode", refuse(409, "link_mode")],
+    ["passkeys full", refuse(409, "passkeys_full")],
     ["a role", refuse(403, "forbidden")],
     ["no passkey", refuse(403, "passkey_needed")],
     ["a failure", refuse(500, "broken")],
@@ -236,7 +234,7 @@ test("a refusal is words under the button, and a cancelled touch says nothing", 
   });
 });
 
-test("at 360 px the passkeys and the link fit, and each button has room for a finger", async () => {
+test("at 360 px the boxes and the link fit, and each button has room for a finger", async () => {
   const passkeys = PASSKEYS.map(passkey => ({ ...passkey, label: "Gardenlaptop".repeat(6) }));
   await withDevices(async ({ dialog, link, add }) => {
     await add(0, "press");

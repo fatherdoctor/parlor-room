@@ -58,7 +58,8 @@
 }
 .active-view-body { min-height: 0; }
 
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
+  :root { --sheet-side: max(1rem, var(--corner-x), env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px)); }
   .workspace { grid-template-columns: minmax(0, 1fr); }
   .rail { display: none; }
   .history { --events-end: .4rem; }
@@ -66,34 +67,43 @@
   .conversation-footer:has(#message:focus) { padding-bottom: var(--corner-typing); }
   .conversation-footer .notice { padding-block-start: 0; }
   #session-drawer {
+    top: var(--visible-top, 0px);
     margin: 0;
     width: min(84vw, 22rem);
     max-width: none;
-    height: 100dvh;
+    height: var(--visible-height, 100dvh);
     max-height: none;
     padding: 0;
   }
+  #session-drawer[open] {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) auto;
+    padding-bottom: var(--corner-bottom);
+  }
   .drawer-panel {
-    height: 100%;
     overflow: auto;
     /* The drawer lies over the page, from the top to the bottom at the left side, so it keeps whole safe areas itself. */
     padding: max(.75rem, var(--corner-y), env(safe-area-inset-top, 0px)) max(.75rem, var(--corner-x))
-      max(.75rem, var(--corner-bottom)) max(.75rem, var(--corner-x), env(safe-area-inset-left, 0px));
+      .75rem max(.75rem, var(--corner-x), env(safe-area-inset-left, 0px));
   }
   .drawer-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: .8rem; }
 
-  /* No chat is chosen: the list is the page, and of the header only the menu stays, at its place over the list. A view
-     that the menu opened, such as the mail, still has the whole page. */
+  /* With no chat chosen the list fills the page until another view opens. */
   .workspace[data-fresh]:not(:has(> .conversation > .active-view:not([hidden]))) > .rail {
-    display: block;
+    display: flex;
+    flex-direction: column;
+    padding: 0 max(.9rem, var(--corner-side)) var(--corner-bottom);
     grid-area: 1 / 1;
-    padding: 0 max(.9rem, var(--corner-side)) max(.9rem, var(--corner-bottom));
     border-right: 0;
   }
+  .workspace[data-fresh] :is(.rail-chats, #rail-search[data-searching]) {
+    flex: 1 1 0;
+    min-block-size: 0;
+    overflow: auto;
+    padding-block: 2px .75rem;
+  }
+  .workspace[data-fresh] .rail-foot { margin-inline: calc(-1 * max(.9rem, var(--corner-side))); }
   .workspace[data-fresh]:not(:has(> .conversation > .active-view:not([hidden]))) > .rail > .wordmark {
-    position: sticky;
-    z-index: 1;
-    top: 0;
     min-height: calc(var(--bar-height) + var(--corner-top));
     margin-block-end: .5rem;
     padding-block: var(--corner-top) 0;
@@ -156,12 +166,11 @@
 /* Desktop: the rail heading sits on the line of the chat title, the composer box grows with the text, and the
    chips show under it. The transcript, the status row and the footer share one column of 46.25rem, as a room does; a classic
    scrollbar has its place on both sides of the history and of a room (--scrollbar), so it pushes nothing off that column. */
-@media (min-width: 44.0625rem) {
+@media (min-width: 44.0625rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   .workspace:has(> .rail[hidden]) { grid-template-columns: minmax(0, 1fr); }
   /* The buttons are higher than the bar: they keep their target, and the bar keeps its height. */
   .topbar { padding-block: var(--corner-top) 0; }
   .topbar > :is(.icon-button, #usage, .menu-anchor) { margin-block: calc((var(--bar-height) - var(--tap)) / 2); }
-  /* A phone on its side is this wide too. */
   .conversation-footer { padding-bottom: max(.85rem, var(--corner-bottom)); }
   .rail {
     padding-block: var(--corner-top) max(.9rem, var(--corner-bottom));
@@ -174,3 +183,29 @@
 
 .composer textarea:focus-visible { outline: none; }
 .composer:focus-within { border-color: var(--accent); }
+
+/* Keep the touch targets and give the space around them to the transcript. */
+@media (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) and (min-width: 560px) and (orientation: landscape) {
+  :root { --bar-height: var(--tap); }
+  .conversation { --picture-height: min(12rem, 35vh); }
+  .conversation > .topbar { padding-block: var(--corner-top) 0; }
+  .topbar .app-menu {
+    max-height: calc(var(--visible-height, 100dvh) - var(--bar-height) - var(--corner-top) - env(safe-area-inset-top, 0px) - var(--corner-bottom) - 1rem);
+    overflow: auto;
+  }
+  .events { gap: .35rem; padding-block: .25rem; }
+  .events, .conversation-footer, .status-row:not(.visually-hidden) { width: 100%; }
+
+  /* menu/menu.css and messages/bubble.css ask only for the width, and a phone on its side is as wide as their wide page. So
+     this takes back what they change: no row of facts, a whole bubble for the own message, and the time in its last line. */
+  .conversation-footer .composer-context { display: none; }
+  .message[data-kind="message"][data-role="operator"]:not([data-other]) > .body {
+    justify-self: stretch;
+    max-inline-size: none;
+    padding: .5rem .625rem;
+  }
+  .stamp { inset-block-end: .5rem; inset-inline-end: .625rem; }
+  .message[data-role="operator"]:not(:has(> .receipt)) .stamp { inset-inline-end: .625rem; }
+  .stamp[data-place="line"] { visibility: visible; }
+  .message .stamp[data-place="tap"] { inset-block-end: -.55rem; border-color: var(--line); background: var(--panel); }
+}

@@ -67,14 +67,26 @@ assert.equal(descendants(hostile, 'code')[0].textContent, '**literal**');
 const mixedScheme = context.renderMarkdown('[mixed](HtTpS://example.org/path) [plain](HTTP://example.org)');
 assert.deepEqual(descendants(mixedScheme, 'a').map(node => node.href), ['HtTpS://example.org/path', 'HTTP://example.org']);
 // A link opens in a new tab and says its host when its text is not its address. `title` null: no title; no row: plain text.
+// `shown`: the words name another host, so the host of the link stands behind them.
 const plainAddress = 'https://example.org/path';
 // Joined here, because the whole would look like a mail address.
 const withUser = `https://${['example.org', 'pebble.example'].join('@')}/`;
 for (const [what, words, address, link] of [
   ['the address as text', plainAddress, plainAddress, { title: null }],
   ['words as text', 'the guide', plainAddress, { title: 'example.org' }],
-  ['another address as text', plainAddress, 'https://pebble.example:8443/path', { title: 'pebble.example:8443' }],
-  ['a user name before the host', 'example.org', withUser, { title: 'pebble.example' }],
+  ['another address as text', plainAddress, 'https://pebble.example:8443/path', { title: 'pebble.example:8443', shown: true }],
+  ['a user name before the host', 'example.org', withUser, { title: 'pebble.example', shown: true }],
+  ['another host after a comma', 'example.org,pebble.example', plainAddress, { title: 'example.org', shown: true }],
+  ['another host in a sentence', 'see example.org/path now', 'https://pebble.example/', { title: 'pebble.example', shown: true }],
+  ['another host with a port', 'http://localhost:8080/', 'https://pebble.example/', { title: 'pebble.example', shown: true }],
+  ['four numbers', '192.0.2.1', 'https://pebble.example/', { title: 'pebble.example', shown: true }],
+  ['the same host without a scheme', 'Example.org', plainAddress, { title: 'example.org' }],
+  ['the same host with the default port for its scheme', 'http://example.org:80/', plainAddress, { title: 'example.org' }],
+  ['the same host with an invalid port', 'example.org:99999', plainAddress, { title: 'example.org' }],
+  ['another host with an invalid port', 'https://example.org:99999/', 'https://pebble.example/', { title: 'pebble.example', shown: true }],
+  ['the same host with another path', 'https://example.org/', plainAddress, { title: 'example.org' }],
+  ['the same host, and another one in the path', 'example.org/?to=https://pebble.example', plainAddress, { title: 'example.org' }],
+  ['a path of a file and a version', 'lib/markdown.js in v0.5', plainAddress, { title: 'example.org' }],
   ['a port that cannot be', 'wrong', 'https://example.org:99999/', null],
   ['no host', 'wrong', 'https://:80/', null],
   ['a script', 'wrong', 'javascript:alert', null],
@@ -83,8 +95,10 @@ for (const [what, words, address, link] of [
   const drawn = context.renderMarkdown(source);
   const found = descendants(drawn, 'a').map(node => [node.href, node.target, node.rel, node.title ?? null]);
   assert.deepEqual(found, link ? [[address, '_blank', 'noreferrer noopener', link.title]] : [], what);
-  assert.equal(drawn.textContent, link ? words : source, what);
+  assert.equal(drawn.textContent, link ? words + (link.shown ? ` (${link.title})` : '') : source, what);
 }
+// Marks inside the words do not hide the host that they name.
+assert.equal(context.renderMarkdown('[example.**org**](https://pebble.example/) next').textContent, 'example.org (pebble.example) next');
 assert.equal(context.renderMarkdown('unclosed **text').textContent, 'unclosed **text');
 // An address in the text is a link, without what closes the sentence around it.
 const page = 'https://example.org/a_b_c?d=1&e=2#f';
@@ -107,7 +121,12 @@ const inside = context.renderMarkdown('[see https://example.org/x](https://pebbl
 assert.deepEqual(descendants(inside, 'a').map(node => node.href), ['https://pebble.example/y', 'https://pebble.example/y']);
 // Joined here, because the whole would look like a mail address.
 const user = `https://${['example.org', 'pebble.example'].join('@')}/`;
-assert.deepEqual(descendants(context.renderMarkdown(user), 'a').map(node => node.title), ['pebble.example']);
+const drawnUser = context.renderMarkdown(user);
+assert.deepEqual(descendants(drawnUser, 'a').map(node => node.title), ['pebble.example']);
+assert.equal(drawnUser.textContent, `${user} (pebble.example)`);
+assert.equal(context.renderMarkdown(`See ${page}.`).textContent, `See ${page}.`);
+const commaPath = 'https://example.org/a,pebble.example';
+assert.equal(context.renderMarkdown(commaPath).textContent, commaPath);
 assert.deepEqual(descendants(context.renderMarkdown(`https://example.org/${'a'.repeat(5000)}`), 'a'), [], 'a very long one stays text');
 // The closing run of backticks is as long as the opening one, or else the next shorter length that closes.
 for (const [source, ...codes] of [['``a`b``', 'a`b'], ['``a`', '`a'], ['```a`` b`', '`a'], ['`a``b`', 'a``b'], ['``` a'], ['` ``']]) {
@@ -115,12 +134,22 @@ for (const [source, ...codes] of [['``a`b``', 'a`b'], ['``a`', '`a'], ['```a`` b
   assert.deepEqual(descendants(drawn, 'code').map(node => node.textContent), codes, source);
   if (!codes.length) assert.equal(drawn.textContent, `x ${source}`);
 }
+// A heading loses the spaces at its end and a closing run of "#" that stands after a space.
+for (const [source, tag, words] of [
+  ['# a', 'h1', 'a'], ['##   a  b  ', 'h2', 'a  b'], ['# a ##  ', 'h1', 'a'], ['# a#', 'h1', 'a#'], ['# a # #', 'h1', 'a #'], ['# ##', 'h1', '##'],
+]) {
+  assert.deepEqual(descendants(context.renderMarkdown(source), tag).map(node => node.textContent), [words], source);
+}
 // A long run of one mark, or of the start of something that never ends, does not keep the page busy.
-for (const part of ['[', '`', '*', '_', '[a', '[a](', '`` ', '*a ', '**a', '_a*', '\\', '(', 'https://a.example/)', 'https://a:99999/-']) {
-  const source = `x ${part.repeat(Math.ceil(100000 / part.length))}`;
+const long = part => part.repeat(Math.ceil(100000 / part.length));
+for (const [what, source] of [
+  ...['[', '`', '*', '_', '[a', '[a](', '`` ', '*a ', '**a', '_a*', '\\', '(', 'https://a.example/)', 'https://a:99999/-',
+    `[${'a.'.repeat(240)}](https://a.example/)`].map(part => [part, `x ${long(part)}`]),
+  ['spaces in a heading', `# a${long(' ')}b`], ['spaces and "#" in a heading', `# a${long(' #')}b`],
+]) {
   const start = performance.now();
   context.renderMarkdown(source);
-  assert.ok(performance.now() - start < 1500, `${part}: ${Math.round(performance.now() - start)} ms`);
+  assert.ok(performance.now() - start < 1500, `${what}: ${Math.round(performance.now() - start)} ms`);
 }
 const escapedTable = context.renderMarkdown('| Name \\| Alias | State |\n| --- | --- |\n| left \\| mid \\| end | Ready |');
 assert.deepEqual(descendants(escapedTable, 'th').map(node => node.textContent), ['Name | Alias', 'State']);

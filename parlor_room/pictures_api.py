@@ -14,6 +14,14 @@ from .routes import Blob, Response, Route
 from .sessions_api import named_session
 
 
+def _owner(device):
+    """The owner of a waiting upload: the stable public ID of the device, falling back to its cookie digest only when
+    `device_id` is None."""
+    # A passkey touch rotates the cookie, so its digest would leave waiting uploads without an owner.
+    device_id = getattr(device, "device_id", None)
+    return device.id if device_id is None else device_id
+
+
 @refusing
 def upload(request):
     """Keep one picture. A repeat with the same `client_id` and bytes gets the first record again."""
@@ -25,7 +33,8 @@ def upload(request):
         if not request.device.allowed():
             return Response(401, {"error": "Open a one-time Parlor Room link"})
         record = pictures.of(request.settings.access).save(
-            session.id, request.device.id, request.query.get("client_id", [""])[0], request.raw, request.content_type)
+            session.id, _owner(request.device),
+            request.query.get("client_id", [""])[0], request.raw, request.content_type)
     return Response(200, record, audit={"correlation_id": record["id"]})
 
 
@@ -35,8 +44,8 @@ def fetch(request):
     session = named_session(request)
     if session is None:
         raise pictures.no_picture()
-    record, data = pictures.of(request.settings.access).open(session.id, request.query.get("id", [""])[0],
-                                                             request.device.id)
+    record, data = pictures.of(request.settings.access).open(
+        session.id, request.query.get("id", [""])[0], _owner(request.device))
     name = f"picture.{EXTENSIONS[record['type']]}"
 
     def gone():

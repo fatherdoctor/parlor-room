@@ -5,6 +5,8 @@ A person runs a command in this process, or in a pane of its own when the comman
 its child. Every name is invented, and only processes with the home folder of the test are looked at.
 
 This file is also the program of the helper (`--helper ID`) and of a command outside this process (`--run ...`).
+`ChosenWordTests` and `TakeBackRuleTests` stand in `test_onboard_join_more.py`, and `SocketFolderTests` in
+`test_onboard_join_parts.py`.
 """
 
 import contextlib
@@ -29,7 +31,7 @@ from unittest.mock import patch
 from parlor_room import registry
 from parlor_room.first_setup import new_config
 from parlor_room.main import main
-from parlor_room.onboard import allow_api, find, join, member_files, paths, units
+from parlor_room.onboard import allow_api, claude_permissions, find, join, member_files, paths, permission_rule, units
 from parlor_room.onboard.claude_permissions import MARK as PERMISSIONS_MARK
 from parlor_room.onboard.person import REFUSAL
 from parlor_room.onboard.words import say
@@ -93,6 +95,19 @@ def prepared():
               sys.executable, "-B", str(FILE), "--run", "unit", identifier, "--keep"]),
           patch.object(join, "helper_command", lambda identifier: [sys.executable, "-B", str(FILE), "--helper", identifier])):
         yield
+
+
+def user_manager(identifier, lingers):
+    """In the place of `units.call`: a user manager that starts the stand-in for the helper of this agent."""
+    def call(_program, *words):
+        if "enable" in words:
+            link = units.enabled_link(identifier)
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.touch()
+            subprocess.Popen(join.helper_command(identifier), cwd="/", env=join.helper_environment(), start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return SimpleNamespace(returncode=0, stdout=f"Linger={'yes' if lingers else 'no'}\n")
+    return call
 
 
 def serve_as_helper(identifier):
@@ -296,6 +311,41 @@ class JoinTests(unittest.TestCase):
         self.assertEqual((after["token_sha256"], after["owner_process"]["pid"]), (link["token_sha256"], again.pid))
         self.assertEqual(len(member_files.records()), 1)
 
+    def test_what_join_says_of_a_restart_and_the_chat_after_one(self):
+        """For each way to keep the helper, on Linux and on WSL: what must run after a restart. Then the server and the
+        helper end, as at an update, and one more `join` gives the agent its chat again with no new Allow."""
+        self.agent("rivet")
+        self.join()
+        name = "claude-rivet"
+        self.tap("allow", name, handle="rivet", write=True, wake=True)
+        # With this file there, the end of the test would ask the real user manager.
+        self.addCleanup(units.user_file().unlink, missing_ok=True)
+        for keeper, kind, lingers, asks_linger, names_cron in (
+                ("a service with linger", units.USER, True, False, False),
+                ("a service without linger", units.USER, False, True, False),
+                ("in the background", units.NO_MANAGER, False, False, True)):
+            for wsl in (False, True):
+                with (self.subTest(keeper, wsl=wsl), patch.object(units, "kind", return_value=kind),
+                      patch.object(units, "on_wsl", return_value=wsl),
+                      patch.object(units, "call", user_manager(name, lingers))):
+                    code, out, err = self.run_command("join")
+                    self.assertEqual(code, 0, err)
+                    self.assertEqual(
+                        ("loginctl enable-linger" in out, any(line.startswith("@reboot ") for line in out),
+                         units.CRON_NOTE in out, units.WSL_NOTE in out), (asks_linger, names_cron, names_cron, wsl), out)
+                    # Linger starts nothing from Windows.
+                    self.assertEqual(say("no_linger", name="Rivet") in "\n".join(out), asks_linger and not wsl)
+
+                    link = self.link(name)
+                    self.server.close()
+                    join.end_running(name)
+                    self.assertEqual(join.helpers(name), [])
+                    self.server.enter_context(service.running(self.settings))
+                    code, _, err = self.run_command("join")
+                    self.assertEqual((code, len(join.helpers(name)), self.link(name), self.powers(name)),
+                                     (0, 1, link, ("allowed", True, True)), err)
+                    self.assertIn("ok: Rivet, rooms", self.run_command("doctor")[1])
+
     def test_a_run_goes_on_after_one_that_broke_off(self):
         self.agent("rivet")
         steps = [(join.Join, name) for name in join.Join.STEPS[1:]] + [(join, "report")]
@@ -417,6 +467,30 @@ class JoinTests(unittest.TestCase):
         self.assertEqual((code, self.record("claude-rivet").path("token").exists()), (0, False), err)
         self.assertEqual(list(self.links.iterdir()), [])
 
+    def test_a_refusal_that_join_noted_stays_after_leave_with_no_answer(self):
+        self.agent("rivet")
+        self.join()
+        name = "claude-rivet"
+        allow = ("allow", {"handle": "rivet", "write": True, "wake": True})
+        cases = [("not_now", [("not-now", {})], "not_now"), ("allowed", [allow], "asks"),
+                 ("taken_back", [allow, ("take-back", {})], "taken_back")]
+        for state, taps, after in cases:
+            for silent in (None, {"answer": join.UNKNOWN}):
+                with self.subTest(state, silent=silent):
+                    for word, fields in taps:
+                        self.tap(word, name, **fields)
+                    _, out, err = self.run_command("join")
+                    self.assertIn(say(f"join_{state}", name="Rivet"), out, err)
+                    with patch.object(join, "ask", return_value=silent):
+                        # Also a join that hears nothing does not forget it.
+                        for command, code in (("leave", 0), ("join", 1), ("leave", 0)):
+                            self.assertEqual(self.run_command(command, "rivet")[0], code)
+                            if command == "leave":
+                                self.assertEqual(self.record(name).path("token").exists(), after != "asks")
+                    code, out, err = self.run_command("join")
+                    self.assertEqual((code, say(f"join_{after}", name="Rivet") in out), (0, True), err)
+                    self.assertEqual(self.powers(name), (after, False, False))
+
     def test_named_leave_with_no_helper_file_takes_the_token(self):
         self.agent("rivet")
         self.join()
@@ -447,18 +521,18 @@ class JoinTests(unittest.TestCase):
             with self.subTest(name):
                 if tag:
                     self.tmux("set-option", "-s", join.TAG_OPTION, tag)
-                path.write_text(json.dumps({"permissions": {"allow": [*others, join.RULE]}, "other": 1}))
+                path.write_text(json.dumps({"permissions": {"allow": [*others, permission_rule.RULE]}, "other": 1}))
                 self.join()
                 record = self.record("claude-rivet")
                 if noted:
                     # As the helper notes it when it adds the rule.
-                    member_files.put(record.path("rule.json"), {"file": str(path), "rule": join.RULE})
+                    member_files.put(record.path("rule.json"), {"file": str(path), "rule": permission_rule.RULE})
                 # As `permissions on` leaves it: a later link starts with the answers off.
                 record.path(PERMISSIONS_MARK).write_text("on\n")
                 self.assertEqual(self.run_command("leave")[0], 0)
                 self.assertFalse(record.path(PERMISSIONS_MARK).exists())
                 self.assertEqual(json.loads(path.read_text()),
-                                 {"permissions": {"allow": others if noted else [*others, join.RULE]}, "other": 1})
+                                 {"permissions": {"allow": others if noted else [*others, permission_rule.RULE]}, "other": 1})
                 self.assertEqual(self.tmux("show-options", "-s", "-q", "-v", join.TAG_OPTION), tag or "")
                 self.assertEqual([left.name for left in self.links.iterdir()], ["kite.json"])
                 self.assertEqual(join.helpers(record.id), [])
@@ -475,11 +549,15 @@ class JoinTests(unittest.TestCase):
     def test_the_site_of_another_account_looks_for_the_file_of_antigravity(self):
         log = self.home / ".gemini" / "brain" / "chat.jsonl"
         log.parent.mkdir(parents=True)
-        log.touch()
+        output = io.StringIO()
+
+        def answer(_prompt):
+            phrase = output.getvalue().strip().split()[-1]
+            log.write_text(json.dumps({"content": phrase}) + "\n")
+            return ""
         agent = find.Agent("agy", os.getpid(), 1, str(self.home), "Rivet", None, find.NOT_NAMED, None, None, None, True)
         with (patch.object(join, "at_terminal", return_value=True), patch.object(join, "under_agent", return_value=False),
-              patch.object(find, "grows", lambda candidates, seconds: next(iter(candidates), None)),
-              contextlib.redirect_stdout(io.StringIO())):
+              patch("builtins.input", answer), contextlib.redirect_stdout(output)):
             # No root: that is what `--site` gives.
             self.assertEqual(join.with_conversation(agent, [agent], []).conversation, str(log))
 
@@ -509,6 +587,43 @@ class JoinTests(unittest.TestCase):
         self.assertEqual(([path.name for path in other.iterdir()], list(self.links.iterdir())), (["claude-rivet.json"], []))
         self.assertEqual(self.run_command("leave")[0], 0)
         self.assertEqual(list(other.iterdir()), [])
+
+    def test_page_answers_follow_the_owners_consent_for_each_site(self):
+        self.agent("rivet")
+        with patch.object(join, "under_agent", return_value=False):
+            agent, found = join.choose_agent(None)
+        agent = join.with_conversation(agent, found, [])
+        other = self.root / "other"
+        other.mkdir(mode=0o700)
+        site = join.Place(self.links, str(self.root / "member"), os.geteuid() + 1, page_decides=False)
+        cases = (
+            ("same site", site.links, site.socket, site.uid, True),
+            ("folder", other, site.socket, site.uid, False),
+            ("socket", site.links, str(self.root / "other-member"), site.uid, False),
+            ("account", site.links, site.socket, site.uid + 1, False),
+        )
+        with (patch.object(join.Join, "start"), patch.object(claude_permissions, "need_person")):
+            for case, folder, endpoint, uid, kept in cases:
+                with self.subTest(case=case):
+                    record = join.Join(agent, found, site).run()
+                    self.assertEqual(self.run_command("permissions", "on", record.id)[0], 0)
+                    target = join.Place(folder, endpoint, uid, page_decides=False)
+                    if not kept:
+                        # A run that breaks off at its first write has cleared the consent and changed nothing else.
+                        names = ("member.json", "session.json", "helper.json")
+                        before = [record.read(name) for name in names]
+                        with (patch.object(join, "put", side_effect=join.Stop("It broke off.")),
+                              self.assertRaises(join.Stop)):
+                            join.Join(agent, found, target).run()
+                        self.assertFalse(record.path(PERMISSIONS_MARK).exists())
+                        self.assertEqual([record.read(name) for name in names], before)
+                        self.assertEqual(self.run_command("permissions", "on", record.id)[0], 0)
+                    joined = join.Join(agent, found, target).run()
+                    self.assertEqual(joined.id, record.id)
+                    self.assertEqual(joined.path(PERMISSIONS_MARK).exists(), kept)
+                    if not kept:
+                        self.assertEqual(self.run_command("permissions", "on", joined.id)[0], 0)
+                        self.assertTrue(joined.path(PERMISSIONS_MARK).exists())
 
     def test_doctor_says_what_is_true_of_a_linked_agent(self):
         agent = self.agent("rivet")

@@ -30,6 +30,28 @@ def run(*argv):
     return code, out.getvalue(), err.getvalue()
 
 
+def without_audit_time(result):
+    """A run result with the value of "time" out of every audit line, so two runs of one command that differ
+    only by the clock compare equal. Other lines stay exactly as they were."""
+    code, out, err = result
+
+    def clean(text):
+        cleaned = []
+        for line in text.splitlines(keepends=True):
+            end = line.endswith("\n")
+            try:
+                record = json.loads(line)
+            except ValueError:
+                record = None
+            if isinstance(record, dict) and "time" in record:
+                record = {key: value for key, value in record.items() if key != "time"}
+                line = json.dumps(record, separators=(",", ":")) + ("\n" if end else "")
+            cleaned.append(line)
+        return "".join(cleaned)
+
+    return code, clean(out), clean(err)
+
+
 def name_of(uid):
     """The name the check prints for an account, as it finds one on this host."""
     try:
@@ -61,6 +83,24 @@ class FirstSetupTests(unittest.TestCase):
                                 "transcript": "/nonexistent/two.jsonl"}]}
         self.path.write_text(json.dumps(config))
         return config
+
+    def test_without_audit_time_takes_only_the_clock_out_of_the_lines(self):
+        def record(when):
+            return json.dumps({"time": when, "action": "check", "result": "accepted"}, separators=(",", ":")) + "\n"
+        # (the two outputs, whether they compare equal once the time is out)
+        table = ((record("2026-12-22T15:17:18+00:00"), record("2026-12-22T15:17:18+00:00"), True),
+                 (record("2026-12-22T15:17:18+00:00"), record("2026-12-22T15:17:19+00:00"), True),
+                 ("plain line\n", "plain line\n", True),
+                 ("", "", True),
+                 ('{"count":2}\n', '{"count":2}\n', True),
+                 ('{"time":"1","count":2}\n', '{"count":2}\n', True),
+                 ('{"time":"x"}\n', '{"count":2}\n', False))
+        for first, second, equal in table:
+            with self.subTest(first=first, second=second):
+                self.assertEqual(without_audit_time((0, "", first)) == without_audit_time((0, "", second)), equal)
+        # A dict line without a time stays exactly as it was, so a spaced form is never re-dumped into a compact one.
+        kept = '{"count": 2}\n'
+        self.assertEqual(without_audit_time((0, "", kept))[2], kept)
 
     def test_first_setup_writes_a_working_site_with_no_sessions(self):
         code, out, _ = run("setup", self.path, "--name", "Back office", "--time-zone", "America/Chicago",
@@ -312,7 +352,8 @@ class NoArgumentTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.site.parent.stat().st_mode), 0o700)
         self.assertEqual(run("setup", "--name", "Pebble")[0], 0)
         self.assertEqual(json.loads(self.site.read_text())["site"]["name"], "Pebble")
-        self.assertEqual(run("check"), run("check", self.site))
+        # The audit lines hold the time to the second; they differ when a second passes between the two runs.
+        self.assertEqual(without_audit_time(run("check")), without_audit_time(run("check", self.site)))
         served = []
         with patch.object(Server, "serve_forever", lambda server, *_: served.append(server.server_address[1])):
             self.assertEqual([run("serve")[0], run("serve", self.site)[0]], [0, 0])

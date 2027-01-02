@@ -9,71 +9,23 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from . import link_health, pictures, room
-from .messages import typed_text, validate_message
+from . import files, link_health, pictures, room
+from .messages import MessageError, typed_text, validate_message
 from .access import Access
+# `CodexBridgeAdapter`, `TRANSCRIPT_FORMATS`, `TranscriptAdapter` and `PipeCodexAdapter` serve only
+# `sessions_parts.py`, and the names below moved whole to that file. They stay here so that every name of this
+# module still imports from it, as it did before the split.
 from .codex_adapter import CodexAdapter
 from .codex_read_bridge import CodexBridgeAdapter
 from .onboard import powers
 from .registry import Registry, parse_grants
+from .sessions_parts import (ADAPTERS, PRIVATE_NETS, SNAPSHOT_WAIT_SECONDS, WORKING_SECONDS, _remote_views_lock,
+                             codex_session, listed_remote, new_replies, remote_views, replies, seconds,
+                             transcript_session)
 from .site_config import load_site_config, parse_rooms, parse_wake_ledger
 from .snapshot import Adapter, Snapshot
 from .transcript import MAX_ASKED, TRANSCRIPT_FORMATS, TranscriptAdapter
 from .windows_codex import PipeCodexAdapter
-
-
-# A state that was read longer ago than this says nothing about now.
-WORKING_SECONDS = 10
-# The longest wait of a caller for a slow provider: for a snapshot, and for the lock of a send, stop, decision or page.
-SNAPSHOT_WAIT_SECONDS = 2
-
-PRIVATE_NETS = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fd00::/8")))
-
-
-def seconds(value):
-    """A time of a snapshot in seconds, or 0 when the value is none."""
-    return value if type(value) is int and 0 < value <= 8_640_000_000_000 else 0
-
-
-def replies(events):
-    """The messages of the agent among the events, oldest first: what it says and the pictures that it shows. Steps,
-    thinking, notices, peer messages and the person's messages are none."""
-    return [event for event in events if isinstance(event, dict) and (
-        event.get("kind") == "picture" or event.get("kind") == "message" and event.get("role") == "assistant")]
-
-
-def new_replies(events, message_id, at):
-    """The messages of the agent after the one that a device showed last: its `id` and its time `at`. When the events do
-    not hold it (another conversation, or the list went on past it) the time tells, and a message without one is not
-    counted."""
-    messages = replies(events)
-    for index, message in enumerate(messages):
-        if message.get("id") == message_id:
-            return len(messages) - index - 1
-    return sum(seconds(message.get("timestamp")) > at for message in messages)
-
-
-def codex_session(config):
-    if "read_pipe" in config:
-        if config.get("send") is True or config.get("approvals") is True:
-            raise ValueError("The Windows Codex link only reads")
-        return PipeCodexAdapter(config["read_pipe"])
-    if "read_socket" in config:
-        if config.get("approvals") is True:
-            raise ValueError("A Codex owner socket cannot send approval decisions")
-        return CodexBridgeAdapter(config["read_socket"], config["owner_uid"])
-    return CodexAdapter(config["socket"], config["thread"], allow_send=config.get("send") is True,
-                        allow_approvals=config.get("approvals") is True, owner_uid=config.get("owner_uid"))
-
-
-def transcript_session(config):
-    endpoint = config["input_socket"] if config.get("send") is True else None
-    return TranscriptAdapter(config["transcript"], endpoint, provider=config["provider"],
-                             input_uid=config.get("input_uid"), owner_process=config.get("owner_process"),
-                             owner_uid=config.get("owner_uid"))
-
-
-ADAPTERS = {"codex": codex_session, **dict.fromkeys(TRANSCRIPT_FORMATS, transcript_session)}
 
 
 class AdapterLock:
@@ -148,14 +100,15 @@ class AwaySession:
     def refuse(self, *_, **__):
         raise ValueError("The session is away")
 
-    earlier_page = send = send_pictures = control = decide = refuse
+    earlier_page = send = send_pictures = send_file = control = decide = refuse
 
 
 class Session:
     away = False
 
-    def __init__(self, config, picture_store=None, health=None):
+    def __init__(self, config, picture_store=None, health=None, file_store=None):
         self.picture_store = picture_store
+        self.file_store = file_store
         # The looks of the server at the helpers of the linked sessions (`link_health.Health`), or None.
         self.health = health
         self.failed_pictures = set()
@@ -175,6 +128,10 @@ class Session:
         self.adapter: Adapter = factory(config)
         if isinstance(self.adapter, CodexAdapter) and picture_store is not None:
             self.adapter.save_generated = self.keep_generated
+        # The exact time of each Gemini entry with pictures, by its message ID and the whole second that its event shows.
+        self.picture_times = {}
+        if self.provider == "gemini" and hasattr(self.adapter, "parsed"):
+            self.adapter.parsed = self.noting_times(self.adapter.parsed)
         self.approvals_enabled = self.adapter.supports_approvals and config.get("approvals") is True
         # Held for every adapter call, so they run one at a time.
         self.lock = AdapterLock()
@@ -253,11 +210,11 @@ class Session:
         return None if self.health is None else self.health.status(self.id, self.label)
 
     def stay(self, result, status):
-        """The last read of a conversation with the status of the look, in place of a read that shows none: the session
-        moved, or its provider does not answer. The events and the view stay, so the conversation does not vanish and
-        the box keeps its text; send is off. What the read says of the messages of the page still counts."""
+        """The last read of a conversation with `status` in place of a read that shows none: the read failed, or a look
+        at a helper failed. The events and the view stay, so the conversation does not vanish and the box keeps its
+        text; send is off. What the read says of the messages of the page still counts."""
         last = json.loads(self.shown)
-        for key in ("controls", "pictures", "setting_offers", "phase", "turn_started_at", "taken_back", "sent_as",
+        for key in ("controls", "pictures", "files", "setting_offers", "phase", "turn_started_at", "taken_back", "sent_as",
                     "delivery_id"):
             last.pop(key, None)
         last.update(status=status, send=False, pending=[], delivery=result.get("delivery"),
@@ -268,12 +225,21 @@ class Session:
 
     def read(self):
         away = self.away_status()
+        broken = False
         try:
             result = self.adapter.snapshot()
         except (OSError, RuntimeError, ValueError):
+            # A slow answer, a cut-off frame or a closed socket: the read says nothing of the conversation.
             result = self.unavailable()
-        if away and result.get("generation") is None and self.shown:
-            return self.stay(result, away)
+            broken = True
+        # A read that failed keeps the last conversation that a read showed, also when no look at a helper failed: the
+        # conversation stays on the page, the box keeps its text, and the generation stays, so that the draft is not
+        # called old when the same conversation comes back. The status is the honest one of the read, or the word of
+        # the look when there is one. A read that answered is not held, also one that shows no conversation: a session
+        # that moved or ended then says what it said, so no other conversation stands under this name and its events
+        # never mix with the old ones.
+        if result.get("generation") is None and self.shown and (away or broken):
+            return self.stay(result, away or result.get("status"))
         self.decorate(result)
         if not self.approvals_enabled:
             # A read of a session that shows no approvals carries no question and no line of one that was answered.
@@ -286,7 +252,7 @@ class Session:
             result.update(status=away, send=False)
         result["send"] = self.send_enabled and result.get("send", False)
         if not result["send"]:
-            for key in ("controls", "pictures", "setting_offers"):
+            for key in ("controls", "pictures", "files", "setting_offers"):
                 result.pop(key, None)
         elif "controls" in result:
             controls = result["controls"]
@@ -353,7 +319,7 @@ class Session:
             result = json.loads(cached)
             result.update(status="Provider is slow.", send=False)
             # As in read(): a snapshot that cannot send offers no stop.
-            for key in ("controls", "pictures", "setting_offers"):
+            for key in ("controls", "pictures", "files", "setting_offers"):
                 result.pop(key, None)
         else:
             result = {**self.unavailable(), "last_activity": None}
@@ -386,7 +352,8 @@ class Session:
                 reply = self.adapter.send_pictures(message, generation, submission, records)
                 if reply.get("state") in ("unsent", "unsure", "delivered"):
                     answer = {"state": reply["state"]}
-                    if reply.get("reason") in ("picture_later", "draft", "attached", "busy", "off"):
+                    if reply.get("reason") in ("picture_later", "draft", "attached", "busy", "off", "text_needed",
+                                               "question", "plan"):
                         answer["reason"] = reply["reason"]
                     if reply.get("aside") is True:
                         answer["aside"] = True
@@ -398,6 +365,52 @@ class Session:
                 answer = {"state": "unsure"}
         store.end(submission, answer["state"])
         return answer
+
+    def send_file(self, store, device, message, generation, submission, file_id, again=None):
+        """Give the helper the file, then send one ordinary message whose last line names it. As with pictures, only the
+        caller that committed a new claim sends; the message never goes without the file."""
+        if not self.send_enabled or not self.adapter.multiline:
+            raise ValueError("Send from the terminal")
+        with self.lock:
+            self.check_send_health()
+            if self.provider in ("claude", "gemini"):
+                message = typed_text(message)
+            validate_message(message, multiline=True)
+            if len(message) > files.MAX_QUESTION:
+                raise MessageError(f"Enter at most {files.MAX_QUESTION:,} characters with a file.")
+            claim = store.begin(submission, self.id, device, [file_id], message, again)
+            if not claim.started:
+                # "asked" is a send that did not end here: nobody knows yet whether it arrived.
+                return {"state": "unsure" if claim.state == "asked" else claim.state}
+            return self.cross_file(store, device, message, generation, submission, claim.pictures[0])
+
+    def cross_file(self, store, device, message, generation, submission, file_id):
+        # Until the adapter is asked to send, nothing can have reached the prompt of the agent.
+        state = "unsent"
+        # Only a refusal at an open menu of Claude has a reason: the page then lets the message wait.
+        menu = None
+        self.refreshed = 0
+        self.file_store = store
+        try:
+            if getattr(self.adapter, "files", False) is True:
+                record, data = store.take(self.id, file_id, device)
+                self.check_send_health()
+                path = self.adapter.put_file(generation, record, data)
+                # The path comes from the helper: it goes into the message only in the one form that reads back.
+                if isinstance(path, str):
+                    text = f"{message}\n\n{files.reference(path, self.provider)}"
+                    if files.split(text) == (message, record["id"], record["name"]):
+                        state = "unsure"
+                        word = self.adapter.send(text, generation, message_id=submission)
+                        self.sent_id = submission
+                        # The row stays open until the transcript shows the line (`Files.seen`).
+                        return {"state": "sent", **({"queued": True} if word == "queue" else {})}
+        except ValueError as error:
+            state, menu = "unsent", getattr(error, "menu", None)
+        except (pictures.Refusal, OSError, RuntimeError):
+            pass
+        store.end(submission, state)
+        return {"state": state, **({"reason": menu} if menu else {})}
 
     def keep_generated(self, item, data):
         receipt = pictures.digest(json.dumps([self.id, item]))[:32]
@@ -412,8 +425,63 @@ class Session:
                 store.end(submission, "delivered", message)
         return bool(found)
 
+    def noting_times(self, parsed):
+        """The `parsed` of the adapter, which also keeps the exact time of an entry with pictures: an event has only the
+        whole second, and that is too coarse for the limit in `Pictures.recorded`."""
+        def noted(line, offset, info=None):
+            record = parsed(line, offset, info)
+            if record is not None:
+                recorded, *_, proof = record
+                if proof is not None and recorded is not None:
+                    self.picture_times[proof.message, int(recorded)] = recorded
+            return record
+        return noted
+
+    def look_up_gemini(self, store, events, native):
+        """The message ID of each event with pictures, and what the store has for them. The gate can read the transcript by
+        another path than this server; then the ID that the gate recorded takes the place of the one made here."""
+        entries = [event for event in events if event.get("id") in native]
+        recorded = store.recorded(self.id, {
+            native[event["id"]]: self.picture_times.get((native[event["id"]], event.get("timestamp"))) for event in entries})
+        users = {event["id"]: recorded.get(native[event["id"]], native[event["id"]]) for event in entries}
+        return (users, *store.visible(self.id, set(users.values())))
+
     def decorate(self, result, history=False):
         """Attach only server records, keeping the adapter's receipt evidence off the page."""
+        self.decorate_pictures(result, history)
+        self.decorate_files(result, history)
+        # The time only puts the rows of the two lists in one order.
+        if rows := result.get("submissions"):
+            rows.sort(key=lambda row: row.get("created_at", 0), reverse=True)
+            for row in rows:
+                row.pop("created_at", None)
+
+    def decorate_files(self, result, history):
+        """Show a message that names a file as its question and the file. The path never stands in that message, also when
+        the list of the files cannot say what it was. (A tool step of the agent shows its own input, with the path.)"""
+        named = {}
+        for event in result.get("events", []):
+            event.pop("file", None)
+            # Only what the person wrote: a line of this form from a peer or an agent is text like any other.
+            if event.get("role") == "user" and event.get("kind") == "message" and (found := files.shown(event["text"])):
+                named[event["id"]] = found
+        known, recent = {}, []
+        if self.file_store is not None:
+            with contextlib.suppress(pictures.Refusal):
+                known = self.file_store.seen(self.id, named)
+                recent = self.file_store.visible(self.id, ())[0]
+        for event in result.get("events", []):
+            if event.get("id") in named:
+                question, _, name = named[event["id"]]
+                event.update(text=question, message_id=event["id"], file=known.get(event["id"]) or {
+                    "name": name, "kind": files.checked_name(name), "unknown": True})
+        if recent and not history:
+            for row in recent:
+                if "picture_ids" in row:
+                    row["file_ids"] = list(row.pop("picture_ids"))
+            result["submissions"] = [*result.get("submissions", []), *recent]
+
+    def decorate_pictures(self, result, history):
         store = self.picture_store
         if store is None:
             return
@@ -438,9 +506,12 @@ class Session:
                     calls[value] = (event["call_id"], match[1])
         try:
             store.reconcile(self.id, getattr(self.adapter, "picture_evidence", {}))
-            messages = set(users.values()) | {call for call, _ in calls.values()}
-            recent, attached = store.visible(self.id, messages)
-            if self.provider == "gemini" and not history and self.take_late(store, recent):
+            if self.provider == "gemini":
+                users, recent, attached = self.look_up_gemini(store, events, native)
+                if not history and self.take_late(store, recent):
+                    users, recent, attached = self.look_up_gemini(store, events, native)
+            else:
+                messages = set(users.values()) | {call for call, _ in calls.values()}
                 recent, attached = store.visible(self.id, messages)
         except pictures.Refusal:
             return
@@ -474,8 +545,11 @@ class Session:
                             rows = [self.keep_generated(call, data)]
                         else:
                             rows = [store.save_shown(self.id, call, receipt, data, caption)]
-                    except (OSError, RuntimeError, ValueError, pictures.Refusal):
+                    except pictures.Refusal:
                         self.failed_pictures.add((call, receipt))
+                    except (OSError, RuntimeError, ValueError):
+                        # The next snapshot retries when the gate fails to return a usable reply.
+                        pass
                 if rows:
                     event.update(kind="picture", text=rows[0]["caption"])
                     event.pop("summary", None)
@@ -546,12 +620,19 @@ class Settings:
         if self.enrollment_uid is not None and (type(self.enrollment_uid) is not int or self.enrollment_uid <= 0):
             raise ValueError("Configure an unprivileged enrollment UID")
         self.access = Access(config["access_file"])
+        # The remote seam of the serve path. An absent block is inert: nothing of the family is imported,
+        # read or started. An enabled block is parsed here. `serve` checks it against the access record of
+        # this site before any listener; `key` must run without that record, because it makes it.
+        self._remote = None
+        if "remote" in config:
+            from .remote.config import parse as parse_remote
+            self._remote = parse_remote(config)
         # Read for each question of the page and never here, so a file that is not there yet stops no start.
         self.usage_file = config.get("usage_file")
         if self.usage_file is not None and not (isinstance(self.usage_file, str) and os.path.isabs(self.usage_file)
                                                 and "\0" not in self.usage_file):
             raise ValueError("The usage file is an absolute path")
-        picture_store = pictures.of(self.access)
+        picture_store, file_store = pictures.of(self.access), files.of(self.access)
 
         # The words of the looks at the helpers. The server starts the thread that looks (`link_health.start`).
         self.health = link_health.Health(self)
@@ -559,7 +640,7 @@ class Settings:
         def make_session(row):
             if row.get("away") is True:
                 return AwaySession(row, self.health)
-            return Session(row, picture_store, self.health)
+            return Session(row, picture_store, self.health, file_store)
 
         self.static_sessions = {}
         for row in config["sessions"]:
@@ -578,6 +659,21 @@ class Settings:
             # Last, so a configuration that is refused never reaches the store or the ledger.
             room.configure(self.rooms, self.wake_ledger)
 
+    def check_remote_access(self):
+        """The access record an enabled remote site needs: present, private and verified, with roles.
+        `Access.read` upgrades a version-2 record to version 3 on the way, so an old file passes with its
+        record. A missing, unsupported or broken record refuses before any listener starts. Nothing is
+        written here: a refused start changes no credential."""
+        if not self.access.private():
+            raise ValueError("The remote site needs a private access folder")
+        record = self.access.read()
+        if record is None:
+            raise ValueError("The remote site needs a verified access record: run parlor-room key")
+        if not record:
+            raise ValueError("The remote site needs an access record: run parlor-room key")
+        if not any(row["role"] for row in record["accounts"]):
+            raise ValueError("The remote site needs an access record with roles: run parlor-room key")
+
     def check_rooms(self):
         """The start check of a configuration that names a room. Any refusal here stops the start."""
         room.start_check()
@@ -595,6 +691,13 @@ class Settings:
                 raise ValueError("A room member's Codex session must use the owner read socket")
             elif session.owner()[0] is None:
                 raise ValueError("A room member's session needs one unprivileged owner UID")
+
+    @property
+    def remote_runtime(self):
+        """The remote seam of the serve path: the checked `remote` block of this site, or None when it has
+        none. The absent case is inert: no remote import, file or listener comes from it. The remote
+        listener of a later piece starts from this record; the live hosts, hub and view belong to it."""
+        return self._remote
 
     @property
     def sessions(self):

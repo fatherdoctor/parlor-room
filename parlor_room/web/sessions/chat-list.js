@@ -7,6 +7,7 @@ import { rowClock, rowDate } from "../messages/transcript-view.js";
 import { sessionStatus } from "../messages/ui-messages.js";
 import { Face } from "../room-feed/members.js";
 import { News } from "../room-feed/news.js";
+import { RowShelf } from "../trophies/shelf.js";
 import { html } from "../vendor/preact-htm.js";
 import { adjacentMove, roomGroup, useRowGesture } from "./arrange.js";
 import { canName, openNames, useAgents, useRoomPictures } from "./names.js";
@@ -22,12 +23,19 @@ const chatStatusLabels = {
 function statusWord([kind, text]) {
   if (kind === "connecting" && text.startsWith("Reconnecting")) return "Reconnecting…";
   if (kind === "offline" && text.includes("did not come back")) return "Did not come back";
+  if (kind === "offline" && text === "Not connected") return text;
   return chatStatusLabels[kind];
 }
 
 // The kind and the text of `sessionStatus`. Only the current chat has a stream, so only its own state is live. The
 // others show the last summary.
 function rowStatus(entry, state, current) {
+  // The status of the stream before stands in the state until the first snapshot, so it says nothing yet.
+  if (entry.host?.state === "connected" && current && state?.connection === "connecting") return sessionStatus(state, entry.label);
+  if (entry.host && (entry.host.state !== "connected" || (current && state?.connection !== "connected"))) {
+    return ["offline", "Not connected"];
+  }
+  if (entry.host && (current ? state?.status : entry.summary?.status) === "Remote host disconnected") return ["offline", "Not connected"];
   if (current) return sessionStatus(state, entry.label);
   const { summary } = entry;
   if (!summary) return ["connecting", chatStatusLabels.connecting];
@@ -54,6 +62,7 @@ export function SessionRow({ entry, state, current, agent }) {
   return html`
     ${agent && html`<${Face} member=${agent} />`}
     <span class="session-name" title=${entry.label}><strong>${entry.label}</strong></span>
+    ${entry.host && html`<span class="session-host" title=${entry.host.label}>on ${typeof entry.host.label === "string" && entry.host.label || "Remote computer"}</span>`}
     <span class="session-list-status">
       <span class="status-dot" data-state=${status[0]} role="img" aria-label=${word}></span>
       <span class="state-word" aria-hidden="true">${word}</span>
@@ -71,24 +80,25 @@ export function SessionRow({ entry, state, current, agent }) {
 // the one agent that the entry stands for; a room of several has none) and `picture` (what a room of several has instead).
 function ListRow({ entry, state, current, agent, picture, entries, onSelect, onMove }) {
   const parts = useSlot(entry.kind === "room" ? "list-row:room" : "list-row:session");
-  const canArrange = useStore(canName);
+  const canArrange = useStore(canName) && !entry.host;
   const names = canArrange && agent;
   const move = canArrange ? before => onMove(entry.id, before) : null;
   const handlers = useRowGesture(names ? () => openNames(entry.id) : null, move);
   const keyMove = event => {
     if (!move || !event.altKey || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
     event.preventDefault();
-    const before = adjacentMove(entries, entry.id, event.key === "ArrowUp" ? -1 : 1);
+    const before = adjacentMove(entries.filter(row => !row.host), entry.id, event.key === "ArrowUp" ? -1 : 1);
     if (before !== undefined) move(before);
   };
-  return html`
+  const button = html`
     <button type="button" class="session-button" data-session=${entry.id} aria-current=${String(current)}
-            data-order-group=${String(roomGroup(entry))} aria-keyshortcuts=${move ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
+            data-order-group=${entry.host ? undefined : String(roomGroup(entry))} aria-keyshortcuts=${move ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
             onKeyDown=${keyMove} onClick=${() => onSelect(entry.id)} ...${handlers}>
       ${parts.map(Part => html`<${Part} entry=${entry} state=${state} current=${current} agent=${agent}
         picture=${picture} />`)}
     </button>
   `;
+  return [button, html`<${RowShelf} entry=${entry} />`];
 }
 
 // The key keeps the button of an entry, and so the focus on it, when the list changes around it. The heading of the rooms is

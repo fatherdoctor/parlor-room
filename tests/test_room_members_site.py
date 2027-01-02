@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from parlor_room import registry, terminal_owner
-from parlor_room.room import catalog, cli, endpoint, members, service, store, wake, wake_owner
+from parlor_room.room import agents, catalog, cli, endpoint, members, service, store, wake, wake_owner
 from parlor_room.room.endpoint import Answer
 from test_room_catalog import RoomsCase, row_of
 
@@ -238,6 +238,8 @@ class RoomTests(SiteCase):
                 self.assertEqual([note["mentions"] for note in store.Notes.after(tx, 0, 10)], notes)
 
     def test_a_room_that_is_not_mine_gives_the_bytes_of_one_that_is_not_there(self):
+        # More refused requests than an agent has in one minute.
+        self.enterContext(patch.object(members, "REQUEST_LIMIT", 100))
         mine = self.rooms.create("Garden", ["scout"]).id
         other = self.rooms.create("Orchard", ["rivet"]).id
         left = self.rooms.create("Meadow", ["scout", "rivet"]).id
@@ -322,6 +324,72 @@ class RoomTests(SiteCase):
             self.assertEqual(answers, [200, 200, 200, 429])
             self.assertEqual(self.answer("read", token=OWN, room=orchard)[0], 200)
 
+    def test_a_request_that_is_refused_before_its_room_is_counted_too(self):
+        garden = self.rooms.create("Garden", ["scout"]).id
+        self.rooms.create("Orchard", ["scout"])
+        now, seen, real = [1000.0], [], store.transaction
+
+        def watched(room_id):
+            seen.append(room_id)
+            return real(room_id)
+
+        for owner, name, value in ((members, "MONOTONIC", lambda: now[0]), (members, "REQUEST_LIMIT", 3),
+                                   (store, "transaction", watched)):
+            self.enterContext(patch.object(owner, name, value))
+        words = {"client_msg_id": "c" * 32, "body": "The tests are green."}
+        cases = {
+            "an unknown room": ("read", {"room": "nowhere"}, (403, "member_not_active")),
+            "no room named": ("ack", {"through": 0}, (409, "room_needed")),
+            "a reference that the room has not": ("working", {
+                "room": garden, "trigger": "b" * 32, "ref": {"kind": "wiki", "id": "t-1"}}, (422, "invalid_message"))}
+        for name, (verb, fields, refusal) in cases.items():
+            with self.subTest(name):
+                self.assertEqual([self.answer(verb, token=OWN, **fields) for _ in range(3)], [refusal] * 3)
+                seen.clear()
+                answer = json.loads(self.ask(verb, token=OWN, **fields))
+                self.assertEqual((answer["code"], answer["error"], answer["retry_after"]), (429, "rate_limited", 60))
+                self.assertEqual(seen, [], "no room was opened for it")
+                # The notes have a count of their own, and so has each agent.
+                self.assertEqual(self.answer("note", token=OWN, **words), (409, "room_needed"))
+                self.assertEqual(self.answer("idle", member="rivet"), (403, "member_not_active"))
+                now[0] += members.REQUEST_WINDOW
+                self.assertEqual(self.answer("read", token=OWN, room=garden), (200, None))
+
+    def test_powers_and_room_selection_refusals_do_not_stop_each_other(self):
+        self.rooms.create("Garden", ["scout"])
+        tap = SimpleNamespace(asks=True, state="allowed", write=True, wake=False)
+        seen = SimpleNamespace(taps={"scout": tap}, links={"scout": self.links["scout"]}, trouble=None)
+
+        with patch.object(agents, "look", return_value=seen), patch.object(members, "REQUEST_LIMIT", 3):
+            for _ in range(4):
+                answer = json.loads(self.ask("powers", token=OWN))
+                self.assertEqual((answer.get("answer"), answer.get("write"), answer.get("wake")), ("allowed", True, False))
+            for _ in range(3):
+                self.assertEqual(self.answer("read", token=OWN, room="nowhere"), (403, "member_not_active"))
+            self.assertEqual(self.answer("read", token=OWN, room="nowhere"), (429, "rate_limited"))
+            self.assertEqual(self.answer("powers", token=OWN), (200, None))
+
+    def test_each_connection_is_judged_by_the_state_that_it_found(self):
+        self.rooms.create("Garden", ["scout"])
+        listener = members.Listener.serving[members.Listener.SITE]
+        scout = self.links["scout"]
+
+        def connect():
+            near, far = socket.socketpair()
+            self.addCleanup(near.close)
+            self.addCleanup(far.close)
+            near.sendall(json.dumps({"id": "a" * 32, "verb": "read", "token": OWN}).encode() + b"\n")
+            return listener.connection(far)
+
+        for state, error in (("taken", "handle_taken"), ("asking", "member_not_active")):
+            with self.subTest(state=state):
+                with patch.dict(self.links), patch.object(agents, state, lambda: {"scout": scout}):
+                    del self.links["scout"]
+                    first = connect()
+                second = connect()
+                self.assertEqual(listener.answer(first).get("error"), error)
+                self.assertIs(listener.answer(second)["ok"], True)
+
     def test_no_token_reaches_an_answer_or_the_log(self):
         room = self.rooms.create("Garden", ["scout"]).id
         said = self.ask("read", token=OWN) + self.ask("read", token=SHARED) + self.ask("read", token=OWN, room="nowhere")
@@ -402,8 +470,10 @@ class OldCallsTests(SiteCase):
                 self.assertRegex(call("key", trigger), r"^k-[0-9a-f]{32}\n$")
                 for to in (("--to", "moss"), ("--to", "operator"), ()):
                     self.assertEqual(call("note", *to, text=f"Ship it, {file.name}."), "")
-                # An image needs a stored one: the room is found, and it says that this message has none.
-                status, _, error = self.run_in("rivet", "image", number, file=file)
+                # An image needs a stored one: the room is found, and it says that this message has none. A member file
+                # without a room gives no default folder, so there the call names one.
+                folder = () if file.name == "old.json" else ("--dir", self.folder / "pictures")
+                status, _, error = self.run_in("rivet", "image", number, *folder, file=file)
                 self.assertEqual(status, 1)
                 self.assertRegex(error, r"^parlor-room: refused: 404 ")
         self.assertEqual(len(self.query("desk", "SELECT seq FROM messages WHERE kind = 'note'")), 6)

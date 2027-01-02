@@ -57,7 +57,8 @@ for (const [view, width, height, touch] of [["a wide page", 2560, 1440, false], 
       });
       await page.goto(origin);
       await page.locator(".quick-links a").nth(1).waitFor({ state: "attached" });
-      await page.evaluate(() => document.getElementById("open-settings").click());
+      if (!await page.locator("#rail-settings").isVisible()) await page.locator("#open-sessions").click();
+      await page.locator("#rail-settings").click();
       if (width > 704) await page.locator("#settings-dialog").getByRole("button", { name: "Quick links", exact: true }).click();
       const [name, address, form] = await page.locator(".link-form").evaluate(node =>
         [...node.querySelectorAll("input"), node].map(item => {

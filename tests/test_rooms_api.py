@@ -133,10 +133,13 @@ class RefusalTests(RoutesCase):
         self.assertNotIn("Meadow", self.log.getvalue())
 
     def test_a_session_without_a_link_is_named(self):
-        room = self.made()
+        never, before = self.made(), self.made("Orchard", ["rivet", "moss"])
+        self.assertEqual(self.call("/api/room/remove", {"room": before["id"], "member": "moss"})[0], 200)
         del self.links["moss"]
-        self.assertEqual(self.call("/api/room/add", {"room": room["id"], "member": "moss"}),
-                         (409, {"error": "not_linked", "agent": "moss", "retry_after": None}))
+        for room in (never, before):
+            with self.subTest(room=room["label"]):
+                self.assertEqual(self.call("/api/room/add", {"room": room["id"], "member": "moss"}),
+                                 (409, {"error": "not_linked", "agent": "moss", "retry_after": None}))
 
     def test_a_ninth_room(self):
         for number in range(8):
@@ -173,7 +176,9 @@ class LifeTests(RoutesCase):
         self.assertEqual((sessions["pebble"]["list_name"], sessions["pebble"]["profile"]),
                          ("Pebble", {"name": None, "look": None, "face": None}))
         self.assertEqual((sessions["pebble"]["handle"], sessions["pebble"]["state"]), (None, "not_linked"))
-        self.assertIn("parlor-room link", sessions["pebble"]["line"])
+        # The list holds eligible agents and ones without room access: the line of the last is a plain sentence, and the
+        # page links it to the guide (tests/test_rooms_page.js).
+        self.assertEqual(sessions["pebble"]["line"], "Room access is off for this agent.")
 
     def test_the_list_shows_both_names_and_the_real_face(self):
         # An agent in no room keeps its site-wide chat name in the chat choices, under `room_name`.

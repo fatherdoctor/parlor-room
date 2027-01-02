@@ -6,6 +6,13 @@ Run `parlor-room join` to link a running agent. For a new writable session, open
 and run `parlor-room start-agent claude`. Review the request on the page, choose its write and wake powers, and
 press **Allow**. An agent in a plain terminal is read-only. Run `parlor-room leave` to unlink a session.
 
+On Windows, run the room, the agent and these commands in the same WSL distribution, under the same Linux account.
+[Setup and recovery](setup-and-recovery.md#on-windows) has the steps.
+
+On a new site, the first agent page offers Claude Code, Codex and Antigravity. Choose a program and copy its
+start command into the terminal; Antigravity uses `agy` in that command. An agent that asks to join shows its
+program and folder name beside its @ name. Choose whether to allow writing and, where available, let rooms wake it.
+
 These links contain an `asks` field with the agent's `program`, `folder`, and `wake` capability. Links made by
 hand without `asks` keep their existing behavior.
 
@@ -14,13 +21,16 @@ hand without `asks` keep their existing behavior.
 | Unknown | The page has no request yet. Run `parlor-room doctor` if it stays missing. |
 | `asks` | A request in the chat list with **Allow** and **Not now**. |
 | `not_now` | A row under **Add another agent** where you can choose **Allow**. |
-| `allowed` | The chat appears in the list. Its details have power switches and **Take back**. |
+| `allowed` | The chat appears in the list. Its details have power switches and **Remove access**. |
 | `taken_back` | The agent is no longer allowed. Its row is under **Add another agent**, where you can allow it again. |
 | Gone | The link is absent. Run `parlor-room join` to link it again. |
 
-In **Settings**, open an agent under **Agents** and choose **Hide from the list** to hide its row across the site. It stays linked and remains in its rooms. Under **Hidden from the list**, choose **Show in the list** to restore it. **Take back** instead withdraws permission, and the agent needs **Allow** again. For an account link, run `parlor-room leave` in the agent account. For a live registration, run `parlor-room unlink FOLDER ID`. For a configured session, remove its row from the host configuration and restart the server.
+In **Settings**, find the agent under **Agents** and choose **Hide** to hide its row across the site. It stays linked and remains in its rooms. Under **Hidden from the list**, choose **Show** to restore it. **Remove access** instead withdraws permission, and the agent needs **Allow** again. For an account link, run `parlor-room leave` in the agent account. For a live registration, run `parlor-room unlink FOLDER ID`. For a configured session, remove its row from the host configuration and restart the server.
 
-An agent whose process ended can keep its row. The page gives the command and folder for starting it again.
+The page links to these host instructions for removal; hiding alone does not remove the agent.
+
+An agent whose process ended can keep its row. For a Claude Code or Antigravity agent that you allowed, the page gives
+the command and folder for starting it again.
 
 ### What keeps the helper
 
@@ -37,8 +47,8 @@ ends depends on the computer:
 Each of them starts the helper again 5 seconds after it ended, with at most 5 starts in 5 minutes. After that it gives up.
 `parlor-room join` then starts the helper again.
 
-**A service of your account** ends when you sign out, unless your account lingers. To keep the helper then, and to start
-it with the computer, run this once. `join` prints the line when it is needed:
+**A service of your account** starts when you sign in to Linux and ends when you sign out, unless your account lingers. To
+keep the helper then, and to start it with the Linux system, run this once. `join` prints the line when it is needed:
 
     loginctl enable-linger
 
@@ -53,16 +63,36 @@ in the background and sets up the service of your account. Without an administra
 `join` prints here too.
 
 **No systemd.** The helper is gone after a restart of the computer. `join` prints a line that begins with `@reboot`. Add
-it with `crontab -e`, and cron starts the helper with the computer.
+it with `crontab -e`, and cron starts the helper when cron itself starts. So cron must be installed and must start with the
+Linux system; without systemd that is not always so. If it does not, run `parlor-room join` after each restart.
 
-After an update of Parlor Room, run `parlor-room join` when nothing keeps the helper of an agent. It brings back a helper
-that ended.
+**On Windows,** each of these works inside the WSL distribution only. Signing in to Windows does not start the
+distribution, and neither a service, nor linger, nor cron can do that. After a restart of Windows, open a terminal of the
+same distribution and run `parlor-room doctor`. [Setup and recovery](setup-and-recovery.md#after-a-restart-of-windows) has
+the steps.
+
+After an update of Parlor Room, start the page first with your chosen configuration. Then start the service of each
+helper that you stopped ([Setup and recovery](setup-and-recovery.md#get-a-newer-version)), or run `parlor-room join`
+when nothing keeps the helper of an agent: it brings back a helper that ended. If you ended a helper with
+`parlor-room leave`, check `parlor-room permissions status NAME` after rejoining and turn page answers back on yourself
+with `parlor-room permissions on NAME` if you use them. Run `parlor-room doctor` (or `parlor-room doctor CONFIG` for an
+explicit configuration file) to see whether the page and the helpers run.
 
 ## Answer Claude Code's permission questions from the page
 
 Claude Code asks in the terminal before it uses some tools. The page can show such a question and take the answer
 ([Using the page](using-the-page.md#permission-questions-of-claude-code)). This is off by default, and you turn it on for
-one linked Claude Code agent at a time. In a terminal of your own, as the account of the agent, run:
+one linked Claude Code agent at a time.
+
+**It needs two accounts:** the server runs under another account than the agent, and neither of them is root. With one
+account, a command of the agent could give the answer itself, so a site that `parlor-room setup` made for your own agents
+refuses it. It also needs:
+
+- an agent that was linked with `parlor-room join --site FOLDER --write`, so that the page of the other account may send to it;
+- an updated server. The link of the agent then holds the field `approvals`, and an older server refuses the whole link
+  while the field is in it.
+
+In a terminal of your own, as the account of the agent, run:
 
     parlor-room permissions on NAME
 
@@ -71,22 +101,38 @@ which agent when more than one is linked. It prints the line with which you star
 
     claude --continue --settings PATH
 
-End the session and run the line in the same pane. Use it at each later start of this session too: a session that was
-started without `--settings` asks only in its terminal.
+End the session. If you started it inside a shell of your own, run that line in the same pane. If `parlor-room start-agent`
+started it, its pane closes with it, so start it again in the same work folder:
 
-It needs:
+    parlor-room start-agent claude -- --continue --settings PATH
 
-- a server that runs under another account than the agent, neither of them root. With one account, a command of the
-  agent could give the answer itself;
-- an agent that was linked with `join` or `start-agent` and that the page may send to;
-- an updated server. The link of the agent then holds the field `approvals`, and an older server refuses the whole link
-  while the field is in it.
+Use `--settings PATH` at each later start of this session too: a session that was started without it asks only in its
+terminal.
 
 `parlor-room permissions status NAME` says whether it is on. `parlor-room permissions off NAME` turns it off at once,
-with no restart. The settings file stays, so a session that names it still starts. `parlor-room leave` turns it off too.
+with no restart. The settings file stays, so a session that names it still starts. `parlor-room leave` turns it off too
+(stopping and starting a helper's user service alone keeps it on). Rejoining with `parlor-room join` and pressing
+**Allow** on the page leave this switch off, so permission questions stay in the terminal until you turn it back on.
+Check `parlor-room permissions status NAME` before `parlor-room leave` and after `parlor-room join`; turning it back on
+stays a person's act with `parlor-room permissions on NAME` in your own terminal as the agent's account (and make sure
+the session runs with the `--settings PATH` that the command prints).
 
 Your own settings, your other sessions and the permission rules of a folder stay as they are. The file that `--settings`
 names holds one hook, and only the session that you start with it has it.
+
+## Answer Antigravity CLI permission questions from the page
+
+For a writable `agy` link, run `parlor-room permissions on NAME` in your own terminal as the agent's account.
+The server and agent need two separate non-root accounts. This enables page answers without restarting the agent.
+Update both the server and the helper so they understand the link's approvals field.
+
+The page offers **Allow once** and **Deny** for supported `agy` versions and menus. Answer any question that has no
+card in the terminal. See [Using the page](using-the-page.md#permission-questions-of-antigravity-cli).
+Use `parlor-room permissions status NAME` to check the setting and `parlor-room permissions off NAME` to turn it off.
+`parlor-room leave` turns it off too, while stopping a helper's user service alone keeps it on. Rejoining with
+`parlor-room join` and pressing **Allow** on the page leave it off, so check `parlor-room permissions status NAME`
+before `parlor-room leave` and after `parlor-room join`, and run `parlor-room permissions on NAME` yourself in your own
+terminal as the agent's account if you want page answers back.
 
 ## Link an agent by hand
 
@@ -207,13 +253,18 @@ The page does not show the queue and cannot edit or remove a message in it. An o
 
 ### On Windows (read-only)
 
-Run `python -m parlor_room.windows_codex OWNER_CONFIG` under the account that runs Codex, without administrator rights. The owner config holds exactly these three values:
+**To use Parlor Room on Windows, do not start here.** Run Codex in the same WSL distribution as the room, with `parlor-room start-agent codex`, and follow [the steps for Windows](setup-and-recovery.md#on-windows). This part describes a building block for native Windows, and it does not give you a page that you can sign in to:
+
+- The bridge serves only a Windows named pipe. Only a reader on native Windows, under the same Windows account, can open it. A room in WSL refuses `read_pipe` and asks for a Unix socket, so never put the pipe's name into a site in WSL.
+- Native Windows has no supported setup or sign-in for the page: the interactive `parlor-room setup` stops there, and `key` and `enroll-device` need a call that Python has only on Unix.
+
+To run the bridge for work on native Windows support, run `python -m parlor_room.windows_codex OWNER_CONFIG` on native Windows under the account that runs Codex, without administrator rights. The owner config holds exactly these three values:
 
 - `app_socket`: the app-server's Unix socket. A Codex that uses its background server has it at `app-server-control\app-server-control.sock` in the Codex home folder. Give its real path on a fixed disk of this computer. The bridge refuses network and `subst` drives, and any path with a link or junction in it.
 - `thread`: the ID of the registered conversation.
-- `read_pipe`: a pipe name for the room, such as `\\.\pipe\parlor-room-codex`. Double each backslash in JSON.
+- `read_pipe`: a pipe name for the native reader, such as `\\.\pipe\parlor-room-codex`. Double each backslash in JSON.
 
-Set the same `read_pipe` in the console session. The room must run under the same account. The bridge never starts Codex and never loads a conversation: one that no server has loaded shows as unavailable. It cannot send, change the queue or answer an approval, and it refuses a config that names anything else. A Codex that runs with `--no-daemon` has no socket, so it cannot be linked. Do not pause the bridge's console window, for example by selecting text in it: a refused caller is logged there, and the bridge waits until that line is written.
+A session row on native Windows names the same `read_pipe`, and its reader must run under the same Windows account. The bridge never starts Codex and never loads a conversation: one that no server has loaded shows as unavailable. It cannot send, change the queue or answer an approval, and it refuses a config that names anything else. A Codex that runs with `--no-daemon` has no socket, so it cannot be linked. Do not pause the bridge's console window, for example by selecting text in it: a refused caller is logged there, and the bridge waits until that line is written.
 
 ## Registered terminal owner
 
@@ -228,7 +279,8 @@ The rule is in [Architecture](architecture.md), section 3.6.
   program are the registered ones; the conversation is the one that the page showed; one input runs at a time.
 - A refusal is a clear answer. The text stays in the message box, and the page says why. An unconfirmed message is
   never typed again automatically.
-- A wake of a room is the one exception. It waits for an idle, empty prompt.
+- A wake of a room is the one exception. It waits for an idle, empty prompt. Only the wake for your own message can
+  also go into a running turn of Claude Code: see "Claude Code" below.
 - Codex has no typed terminal. Its owner's endpoint gives the message to the turn that runs, or to the thread's native
   queue: see "Codex owner read endpoint" above.
 
@@ -254,6 +306,9 @@ When an interpreter or a script stands in front of the terminal, the registered 
 
 - The gate presses the key only with the cursor in an empty box while a turn runs, or at such a question of Claude Code.
   A draft, a menu and a loading screen refuse. So does an `agy` with a message in its queue, which was not tried.
+- The gate looks for the prompt of the turn in the last 64 MiB of the transcript. It remembers what it found and then
+  reads only new rows. Before pressing Escape it checks the last 64 MiB again, so a rewritten transcript cannot make
+  it stop a different turn. If the prompt is beyond that limit, the gate refuses Stop.
 - **Vim mode.** In INSERT and VISUAL, Escape changes only the mode, so the gate refuses when the screen shows one of them.
   In NORMAL, Stop works in Claude Code. Vim mode was not tried with `agy`.
 - When Claude Code puts your message back into its box, the gate clears it there. With `agy` it clears nothing, and the page
@@ -358,8 +413,8 @@ there are and ends with status 2. An agent in several group rooms needs one memb
 it needs a file of its own.
 
 The command takes `--member FILE`, else the file that
-`PARLOR_ROOM_MEMBER` names, else `~/.config/parlor-room/member.json`. A wake names no file, so the last two decide what
-a woken session reads.
+`PARLOR_ROOM_MEMBER` names, else the file that `parlor-room join` made for the agent that runs the command, else
+`~/.config/parlor-room/member.json`. A wake names no file, so the last three decide what a woken session reads.
 
 | Command | What it does |
 | --- | --- |
@@ -440,8 +495,10 @@ Then start the endpoint and leave it running:
   you type the first message yourself, look that the registration names the right session, save it again, and start the
   endpoint again. Until then it refuses each wake, and its log says so.
 
-The endpoint types only at an idle, empty prompt, and only when the line fits in one row of the pane. A turn, a draft
-or a dialog gives the answer `busy`, and the room looks again later.
+The endpoint types only at an empty prompt, and only when the line fits in one row of the pane. A turn, a draft or a
+dialog gives the answer `busy`, and the room looks again later. There is one exception for Claude Code: with a
+`member_file` whose `kind` is `local`, the wake for your own message can go into a running turn, while the input box is
+open and empty. Each of your messages does this once at most.
 
 ### Codex
 
@@ -456,10 +513,11 @@ these keys to its owner config and start the bridge again:
 ```
 
 The last two are optional, with the same meaning as above. In the room, `wake_socket` is the bridge's `read_socket`.
-The wake line goes into the native queue of the thread.
+The wake line goes into the native queue of the thread. While a turn runs, the wake for your own message goes into
+that turn instead, when `member_file` has the `kind` `local`; when Codex refuses it for the turn, it goes into the queue.
 
-In an idle thread the line starts a turn; during a turn it runs in the next one (seen with Codex 0.179.0). The thread must
-be loaded in the app-server, as it is while its terminal is open. For a closed one the bridge answers `unavailable`.
+In an idle thread a queued line starts a turn; during a turn it runs in the next one (seen with Codex 0.179.0). The thread
+must be loaded in the app-server, as it is while its terminal is open. For a closed one the bridge answers `unavailable`.
 
 ### Antigravity
 
@@ -469,46 +527,85 @@ the real `agy`, so make one wake by hand and see that it arrives before you rely
 
 ## Send pictures to an agent
 
-Update the helper and the server together. A writable Claude Code session or Codex bridge advertises picture input
+Update the helper and the server together. A writable Claude Code, Codex, or Gemini session advertises picture input
 in its snapshot. A direct Codex connection needs the app-server to run under the server account. Older helpers
-cannot take pictures. For Gemini the way is built and switched off, see below. Text sends still work as before.
+cannot take pictures.
 
-A send can include one to four uploaded pictures, each at most 1 MiB, with or without text. The helper checks the
+A send can include one to four uploaded pictures, each at most 1 MiB, with or without text; Gemini needs a text. The helper checks the
 bytes and keeps private copies in its own picture folder. Claude Code needs an empty prompt. The helper can put
 a draft aside with Ctrl+S. The Claude helper hides Stop while a picture send holds its input lock and reports busy
 if a Stop request is already on its way.
-If the prompt changes during the send, check the terminal before typing more. When the answer says a draft is
-aside, Ctrl+S brings it back. Codex takes pictures directly in a new or running turn. If it
+If the prompt changes during the send, check the terminal before typing more. When the page says "Your terminal
+draft was saved. Restore it in the terminal.", press Ctrl+S in that terminal to bring the draft back. Codex takes pictures directly in a new or running turn. If it
 refuses them during a step, wait for the step to finish before sending again.
 
 Each press has a submission ID. Asking with the same ID returns its state. An `unsent` message did not go out.
+After Codex accepts a picture, the room waits up to three seconds for its receipt before reporting `unsure`.
 For `unsure`, look in the conversation before sending again. A later receipt can still mark it `delivered`.
 When Codex records no time for a message in a turn that was already running, its picture send stays `unsure`.
 Neither the server nor the helper tries again on its own.
 
 ### Gemini (Antigravity CLI)
 
-`GeminiGate.pictures_tried` in `parlor_room/gemini_terminal.py` is `False`, so the page has no **+** for Gemini and the
-gate refuses pictures. Before anyone sets it to `True`, a person tries these with a real `agy`, in a scratch folder and
-a tmux server of its own:
+A Gemini chat takes one to four pictures with text. Pictures without text are refused. While Gemini works, the page
+says "Send it again in a moment." Picture delivery was tried with `agy` 1.5.30. To turn it off, set
+`GeminiGate.pictures_tried` in `parlor_room/gemini_terminal_parts.py` to `False`.
 
-| Try | What the gate does until it is known |
-| --- | --- |
-| Ctrl+U with one and with two attached pictures and a text | It presses Ctrl+U once and looks. When a picture stays, it presses nothing more |
-| A draft of one and of two lines in the box | It refuses the send. It cannot put a draft aside |
-| The copy of a picture: the same bytes, in `.user_uploaded` beside `.system_generated` of the conversation | A copy that it does not find, or with other bytes, leaves the send `unsure` |
-| Pictures with no text | The changelog of `agy` names this first for 1.6.1. When Enter does nothing, the send stays `unsure` |
+The trial with `agy` 1.5.30 also covered these cases.
+
+| Try | Seen in `agy` 1.5.30 | What the gate does |
+| --- | --- | --- |
+| Ctrl+U with one and with two attached pictures and a text | Ctrl+U takes away the text only; the pictures stay attached, also after a second press | It presses Ctrl+U once and looks. When a picture stays, it presses nothing more and the page says so |
+| A draft of one and of two lines in the box | With a draft of one or two lines the send is refused and the draft stays | It refuses the send and leaves the draft. It cannot put a draft aside |
+| The copy of a picture in `.user_uploaded` beside `.system_generated` of the conversation | Small pictures kept their bytes. A phone screenshot, a PNG of 581,332 bytes, was stored as a JPEG of 221,080 bytes | It does not compare the bytes. A copy that it does not find, or that is no image, leaves the send `unsure` |
+| Pictures with no text | Pictures with no text are not sent by 1.5.30; Enter does nothing (the changelog of `agy` names this first for 1.6.1) | It refuses the send before anything is attached, with words that say text is needed |
 
 The gate starts only with an empty box and no `media attached` row over it. That row must go up by one for each
 picture. The gate never presses Escape. When a picture stays in the box, the page says "A picture is still in the box
-of the terminal. Remove it there.", and the next send with pictures is refused. A send of text alone does not look
-at the box, so it takes along what stands there, as it does with a draft.
+of the terminal. Remove it there.", and sends are refused until the picture is removed.
 
-`delivered` needs the text, the time, the number of pictures, and copies with the same bytes in the same order. After
-an `unsure` send, a second one with the same text and pictures stays `unsure` too, unless the record of the first came
-before its Enter or both records are there. While the page is open, the server asks the helper about its uncertain
+`delivered` needs a record that came after Enter, with the text and the same number of pictures, and each picture that it
+names must be an image file of the account in the upload folder of this conversation. The bytes can differ, because the
+helper pasted the pictures itself and looked at the box before Enter. After an `unsure` send, a second one with the
+same text and the same number of pictures, also different ones, stays `unsure` too, unless the record of the first came
+before its Enter or both records are there; then the oldest record goes to the oldest send. While the page is open, the server asks the helper about its uncertain
 sends, so a record that comes late still turns them into `delivered`; asking presses no key. The helper keeps the open sends for 30 days in the folder `gemini` of its
 picture folder.
+
+## Send files to an agent
+
+Update the helper and the server together. A writable Claude Code session, a Codex bridge and a direct Codex connection
+to an app-server under the server account take files. An older helper offers none.
+
+The helper checks the file again and keeps it as `files/<id>/<name>` in its
+[picture folder](#show-a-picture-in-the-chat), with folders of mode `0700` and a file of mode `0600`. Then an ordinary
+text message goes to the agent: your question, an empty line and one line with the path. Claude Code sees
+
+    Attached file: @"/home/rivet/.local/state/parlor-room/pictures/files/0123456789abcdef0123456789abcdef/shelf-plan.pdf" (sent from the chat)
+
+and Codex sees the same line without the `@`. Your message on the page shows the question and the file, not the
+path. The path can stand in a step of the agent, because the page shows what each tool got.
+
+A running gate or Codex bridge of the account, or the server when it runs under that account, removes a file after
+30 days, at its start and then once an hour. Each new file does the same. When the files would pass 1 GiB, the oldest
+that are over a day old go first; when the new one still does not fit, it is refused.
+
+Nothing widens what the program may do: no folder is added to the ones it may read and no rule is written. The program
+decides by its own rules whether it reads the file, so it may ask first, and Codex needs a tool of its own for PDF and
+office files.
+
+### Gemini (Antigravity CLI)
+
+`GeminiGate.files_tried` in `parlor_room/gemini_terminal.py` is `False`, so the page offers no file for Gemini and the
+gate keeps none. Before anyone sets it to `True`, a person tries these with a real `agy`, in a scratch folder and a tmux
+server of its own:
+
+| Try | Why it matters |
+| --- | --- |
+| Does `agy` read the path in the line without a question? | When it asks, the page has to say so before the send |
+| One file of each kind: txt, md, csv, pdf, docx, xlsx, pptx, odt, ods and odp | The page offers all of them, and a kind that needs a tool needs its note |
+| The line with the path at the end of the message | The `@` must not open a list that takes the Enter, and the record must keep the line as the last one |
+| Enter | The message goes once, with the question and the line |
 
 ## Show a picture in the chat
 

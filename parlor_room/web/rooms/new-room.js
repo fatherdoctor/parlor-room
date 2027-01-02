@@ -2,7 +2,7 @@
 // (docs/designs/rooms-from-the-page.md, section 11). On a phone the button stands in the heading of the chat list, on a
 // wide page in a row above the list. This file looks for no page element when it is imported, so the room's view can import
 // it in a test without a page; index.js connects it.
-import { exchange } from "../core/api.js";
+import { answered, exchange } from "../core/api.js";
 import { can } from "../core/me.js";
 import { createSlice, getState, useStore } from "../core/store.js";
 import { Face, formalName, memberName, text, useMembers } from "../room-feed/members.js";
@@ -14,6 +14,7 @@ const MAX_LABEL = 60;
 // The limit of the server for one room.
 const MAX_AGENTS = 8;
 export const FAILED = "This did not work. Try again.";
+export const NOT_READ = "The agents could not be read. Close this and try again.";
 
 // --- What the server says about its rooms ---
 
@@ -38,12 +39,24 @@ export function ask(path, body, words) {
   });
 }
 
+// The limit that was hit, and what makes place. An answer that does not say which one it was gets all three.
+function overLimit({ limit, most, agent }, nameOf) {
+  if (Number.isInteger(most)) {
+    if (limit === "rooms_of_agent") {
+      return `${nameOf?.(agent) ?? "An agent"} is in ${most} rooms already, and that is the limit. Take it out of one first.`;
+    }
+    if (limit === "agents") return `This is over the limit: a room has at most ${most} agents. Clear the tick of one first.`;
+    if (limit === "rooms") return `This site has ${most} rooms already, and that is the limit. Delete one first.`;
+  }
+  return "This is over a limit: 8 rooms on a site, 8 agents in a room, 8 rooms for one agent.";
+}
+
 // A refusal in one sentence. `nameOf` gives the name of an agent by its ID.
 export function refusal(error, nameOf) {
   const { status, answer = {} } = error;
   const word = text(answer.error) ?? "";
   if (text(answer.line)) return answer.line;
-  if (word === "limit") return "This is over a limit: 8 rooms on a site, 8 agents in a room, 8 rooms for one agent.";
+  if (word === "limit") return overLimit(answer, nameOf);
   if (status === 410 || word === "unknown_room") return "This room was deleted.";
   if (word === "not_linked") return `${nameOf?.(answer.agent) ?? "An agent"} is not linked now.`;
   if (word === "handle_taken") return `${nameOf?.(answer.agent) ?? "An agent"} has the same @ name as another agent here.`;
@@ -90,12 +103,19 @@ export function connectList(refresh, show) {
 export const deletedHere = new Set();
 
 // Asks for the list until `done(sessions)`. The page skips a refresh while another one runs, and that one can have an older
-// answer on its way.
+// answer on its way. It ends after 20 tries, and after 5 seconds also when a try gets no answer.
 export async function refreshUntil(done) {
   const check = () => done(getState().sessions ?? []);
-  for (let turn = 0; turn < 20 && !check(); turn++) {
-    if (turn) await new Promise(resolve => { setTimeout(resolve, 250); });
-    await refreshList();
+  const deadline = performance.now() + 5000;
+  for (let tries = 0; tries < 20 && !check() && performance.now() < deadline; tries++) {
+    try {
+      await answered(refreshList(), Math.max(0, deadline - performance.now()));
+    } catch {
+      break;
+    }
+    if (!check()) {
+      await new Promise(resolve => { setTimeout(resolve, Math.min(250, Math.max(0, deadline - performance.now()))); });
+    }
   }
   return check();
 }
@@ -134,10 +154,10 @@ export function RoomsHeading() {
 // --- The parts that both dialogs use ---
 
 // `dialog` is a ref of the caller, who closes it. The browser gives the focus back to the button that opened it.
-export function RoomsDialog({ dialog, title, onClose, children, compact = false, question = false }) {
+export function RoomsDialog({ dialog, title, onClose, onCancel, children, compact = false, question = false }) {
   useLayoutEffect(() => { dialog.current.showModal(); }, []);
   return html`
-    <dialog class=${`room-dialog rooms-dialog${compact ? " desktop-window desktop-compact new-room-dialog" : question ? " desktop-window desktop-question" : ""}`} ref=${dialog} aria-labelledby="rooms-dialog-title" onClose=${onClose}>
+    <dialog class=${`room-dialog rooms-dialog${compact ? " desktop-window desktop-compact new-room-dialog" : question ? " desktop-window desktop-question" : ""}`} ref=${dialog} aria-labelledby="rooms-dialog-title" onClose=${onClose} onCancel=${onCancel}>
       <h2 id="rooms-dialog-title">${title}</h2>
       ${children}
     </dialog>
@@ -147,11 +167,11 @@ export function RoomsDialog({ dialog, title, onClose, children, compact = false,
 const isLinked = row => row.state !== "not_linked";
 
 // One row for each agent. `ticked` and `locked` are sets of IDs, and `notes` has for an ID { words, refused }. An agent that
-// is not linked has no box, but one that is in the room keeps it, so that it can be taken out. `extra(row)` draws more below
-// a row, outside its label.
+// is not linked has no box, but one that is in the room keeps it, so that it can be taken out. Its line links to the guide
+// of the room access. `extra(row)` draws more below a row, outside its label.
 export function AgentList({ rows, ticked, locked, notes = {}, onTick, extra }) {
   if (!rows.some(row => isLinked(row) || ticked.has(row.id))) {
-    return html`<p>No agent is linked yet. <a href=${DOCS} target="_blank" rel="noopener noreferrer">How to link an agent</a></p>`;
+    return html`<p>No agents can join rooms yet. <a href=${DOCS} target="_blank" rel="noopener noreferrer">How to add one</a></p>`;
   }
   return html`<div role="list">${rows.map(row => {
     const on = ticked.has(row.id);
@@ -165,7 +185,8 @@ export function AgentList({ rows, ticked, locked, notes = {}, onTick, extra }) {
       <span class="name">${formal}</span>
       ${(showChat || text(row.handle)) && html`<small>${[showChat && chat, text(row.handle) && `@${row.handle}`]
         .filter(Boolean).join(" · ")}</small>`}
-      ${text(row.line) && html`<small class="agent-line">${row.line}</small>`}`;
+      ${text(row.line) && html`<small class="agent-line">${row.state === "not_linked"
+        ? html`<a href=${DOCS} target="_blank" rel="noopener noreferrer">${row.line}</a>` : row.line}</small>`}`;
     const note = notes[row.id];
     return html`
       <div role="listitem" key=${row.id} data-agent=${row.id}>
@@ -194,12 +215,17 @@ function NewRoomDialog() {
   const { sessions, read, state, line } = useStore(roomsState);
   const rows = useMembers({ members: sessions });
   const dialog = useRef(null);
-  const sent = useRef(false);
+  const busy = useRef(false);
+  const saved = useRef(null);
+  const recoveryButton = useRef(null);
+  const [pending, setPending] = useState(false);
+  const [created, setCreated] = useState(false);
   const [name, setName] = useState("");
   // What the person ticked or cleared, by ID. The others have the tick that the page gives them.
   const [choices, setChoices] = useState({});
   const [note, setNote] = useState("");
   useLayoutEffect(() => { void loadRooms(); }, []);
+  useLayoutEffect(() => { if (created && !pending) recoveryButton.current?.focus(); }, [created, pending]);
 
   const { state: tapState, agents } = useStore(agentsState);
   const entries = useStore(({ sessions: list }) => list) ?? [];
@@ -237,16 +263,40 @@ function NewRoomDialog() {
     </div>`;
   };
 
+  function finish() {
+    busy.current = false;
+    setPending(false);
+  }
+
+  async function openSavedRoom() {
+    const id = saved.current;
+    if (id && await refreshUntil(list => list.some(entry => entry.id === id)) && dialog.current?.open) {
+      dialog.current.close();
+      location.hash = `s=${encodeURIComponent(id)}`;
+    } else {
+      setCreated(true);
+    }
+    finish();
+  }
+
+  function retry() {
+    if (busy.current || !saved.current) return;
+    busy.current = true;
+    setPending(true);
+    void openSavedRoom();
+  }
+
   async function create(event) {
     event.preventDefault();
-    if (sent.current || !label || !chosen.length) return;
-    sent.current = true;
+    if (busy.current || saved.current || created || !label || !chosen.length) return;
+    busy.current = true;
+    setPending(true);
     setNote("");
     let room;
     try {
       room = await ask("/api/rooms", { label, agents: chosen });
     } catch (error) {
-      sent.current = false;
+      finish();
       setNote(refusal(error, id => {
         const row = rows.find(item => item.id === id);
         return row && memberName(row);
@@ -254,32 +304,39 @@ function NewRoomDialog() {
       if (error.status === 409) void loadRooms();
       return;
     }
-    if (tapState === "ready" && room?.id) beginRoom(room.id, chosen.length);
-    const listed = await refreshUntil(list => list.some(({ id }) => id === room?.id));
-    dialog.current?.close();
-    if (listed) location.hash = `s=${encodeURIComponent(room.id)}`;
+    saved.current = room?.id;
+    if (tapState === "ready" && saved.current) beginRoom(saved.current, chosen.length);
+    await openSavedRoom();
   }
 
   return html`
-    <${RoomsDialog} dialog=${dialog} title="New room" compact=${true} onClose=${() => change({ open: false })}>
-      <form class="name-form" noValidate onSubmit=${create}>
+    <${RoomsDialog} dialog=${dialog} title="New room" compact=${true} onClose=${() => change({ open: false })}
+      onCancel=${event => { if (busy.current) event.preventDefault(); }}>
+      ${created ? html`<div class="name-form">
+        <p role="status">${pending ? "Room created. Refreshing the chat list…" : "Room created, but it did not open yet."}</p>
+        <div class="actions desktop-actions">
+          <button type="button" class="secondary" disabled=${pending} onClick=${() => dialog.current.close()}>Close</button>
+          ${saved.current && html`<button type="button" class="primary" disabled=${pending}
+            ref=${recoveryButton} onClick=${retry}>Refresh and open room</button>`}
+        </div>
+      </div>` : html`<form class="name-form" noValidate onSubmit=${create}>
         <label for="new-room-name">Name</label>
         <input id="new-room-name" type="text" autocomplete="off" maxlength=${MAX_LABEL} value=${name}
           onInput=${event => setName(event.currentTarget.value)} />
         <div role="group" aria-labelledby="new-room-agents">
           <h3 id="new-room-agents">Agents</h3>
           ${read ? html`<${AgentList} rows=${shown} ticked=${new Set(chosen)} onTick=${tick} extra=${wakeSwitch} />`
-            : state === "ready" && html`<p>The agents could not be read. Close this and try again.</p>`}
+            : state === "ready" && html`<p>${NOT_READ}</p>`}
         </div>
         <p class="refusal" role="alert">${note || (state === "off" ? line : "")}</p>
         <div class="actions desktop-actions">
-          <button type="button" class="secondary" onClick=${() => dialog.current.close()}>Cancel</button>
-          <button type="submit" class="primary" disabled=${!label || !chosen.length} onClick=${event => {
+          <button type="button" class="secondary" disabled=${pending} onClick=${() => dialog.current.close()}>Cancel</button>
+          <button type="submit" class="primary" disabled=${pending || !label || !chosen.length} onClick=${event => {
             // The second press of a double click sends nothing, also when the first one was refused at once.
             if (event.detail > 1) event.preventDefault();
           }}>Create</button>
         </div>
-      </form>
+      </form>`}
     </${RoomsDialog}>
   `;
 }

@@ -99,7 +99,7 @@
 
 /* A wide page has calm grays, the same with every color set. They stand on `body`, because a color set writes its shades on
    the root element: here only its main color, and what follows it, reaches the page. */
-@media (min-width: 44.0625rem) {
+@media (min-width: 44.0625rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   [data-look="clubhouse"] body {
     --page: #212121;
     --text: #ececec;
@@ -153,13 +153,13 @@
 [data-look="clubhouse"] #mobile-session-list .session-button[aria-current="true"] { border-inline-start-color: var(--signal); }
 [data-look="clubhouse"] #mobile-session-list .session-button strong { font-weight: 700; }
 [data-look="clubhouse"] #mobile-session-list .list-heading { padding-inline-start: calc(.65rem + 4px); }
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   [data-look="clubhouse"] .wordmark { font-weight: 800; letter-spacing: -.02em; }
   [data-look="clubhouse"] .topbar { border-block-end: 1px solid var(--line); }
   [data-look="clubhouse"] .topbar h1 { font-weight: 800; letter-spacing: -.02em; }
   [data-look="clubhouse"] .composer { border-color: var(--edge); border-radius: 14px; background: var(--panel); }
 }
-@media (min-width: 44.0625rem) {
+@media (min-width: 44.0625rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   [data-look="clubhouse"] :is(.wordmark, .topbar h1) { font-size: .8125rem; font-weight: 500; }
   [data-look="clubhouse"] .quick-links { border-block-start: 0; }
   [data-look="clubhouse"] .composer-context li { border-color: transparent; }
@@ -175,7 +175,7 @@
 
 /* The set "Charcoal" on a phone: the talk is a sheet with round corners below a darker head, and the round buttons have a
    ground. A wide page has the same form with every set. */
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   [data-look="clubhouse"][data-colors="charcoal"] :is(.topbar, .room-head) { position: relative; border-block-end: 0; }
   [data-look="clubhouse"][data-colors="charcoal"] .topbar { z-index: 3; }
   [data-look="clubhouse"][data-colors="charcoal"] :is(.topbar:not(:has(~ .active-view > .active-view-body > .room)), .room-head)::after {
@@ -215,7 +215,7 @@
 [data-look="clubhouse"] [data-color="slate"] { --who: var(--look-slate); --ground: #c3cbdc; }
 [data-look="clubhouse"] [data-color="brown"] { --who: var(--look-brown); --ground: #e3b48f; }
 [data-look="clubhouse"] .face[data-face="curls"],
-[data-look="clubhouse"] [data-role="operator"] .face[data-face="blank"] {
+[data-look="clubhouse"] [data-role="operator"]:not([data-other]) .face[data-face="blank"] {
   background-image: url("face-curls.png");
 }
 [data-look="clubhouse"] .face[data-face="robot"] { background-image: url("face-robot.png"); }
@@ -358,7 +358,7 @@
 [data-look="clubhouse"] .face-row .face { --face: 34px; }
 [data-look="clubhouse"] .room .open-members { color: var(--muted); font-weight: 700; }
 [data-look="clubhouse"] .room-side { border-inline-start: 1px solid var(--line); background: var(--panel); }
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   [data-look="clubhouse"] .room-head { border-block-end: 1px solid var(--line); }
   [data-look="clubhouse"] .room-title h1 {
     /* At a very large text size the name still has to fit between two buttons. */
@@ -368,7 +368,7 @@
     line-height: 1.1;
   }
 }
-@media (min-width: 44.0625rem) {
+@media (min-width: 44.0625rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   [data-look="clubhouse"] :is(.room-title h1, .room-side h2) { font-size: .8125rem; font-weight: 500; line-height: 1.25; }
 }
 
@@ -382,6 +382,8 @@
 [data-look="clubhouse"] .message[data-kind] .name { border: 0; background: none; color: var(--who, var(--text)); }
 [data-look="clubhouse"] .message[data-kind] .copy { font-size: .875rem; }
 [data-look="clubhouse"] .mention {
+  /* Bold on a phone and on a wide page alike, "@everyone" and "You" included, so the weight stands here once. */
+  font-weight: 700;
   padding: .1em .3em;
   border-radius: 4px;
   background: var(--mark);
@@ -391,12 +393,16 @@
   color: var(--muted);
 }
 
+/* The corners of a bubble in a group room are the same on every page, also on a phone on its side (messages/bubble.css). */
+[data-look="clubhouse"] .room[data-form="group"] .message[data-kind="message"][data-role] > .body { border-radius: 4px 14px 14px; }
+[data-look="clubhouse"] .room[data-form="group"] .message[data-kind="message"][data-role="operator"]:not([data-other]) > .body { border-radius: 14px 4px 14px 14px; }
+
 /* On a phone a message is a bubble. */
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   [data-look="clubhouse"] .room .message[data-kind="message"] > .face { --face: 26px; margin: 7px 0 0 9px; }
   [data-look="clubhouse"] .message[data-kind="message"] .by { min-block-size: 26px; margin-block-end: 3px; padding-inline-start: 34px; }
-  [data-look="clubhouse"] .room .message[data-kind="message"][data-role="operator"] > .face { justify-self: end; margin: 7px 9px 0 0; }
-  [data-look="clubhouse"] .message[data-kind="message"][data-role="operator"] .by { padding-inline: 0 34px; }
+  [data-look="clubhouse"] .room[data-form="direct"] .message[data-kind="message"][data-role="operator"]:not([data-other]) > .face { justify-self: end; margin: 7px 9px 0 0; }
+  [data-look="clubhouse"] .room[data-form="direct"] .message[data-kind="message"][data-role="operator"]:not([data-other]) .by { padding-inline: 0 34px; }
   [data-look="clubhouse"] .message[data-kind] .body {
     padding: 8px 10px 9px;
     border: 1px solid var(--line);
@@ -405,33 +411,38 @@
   }
   [data-look="clubhouse"] .message[data-kind] .name { font-size: 1rem; font-weight: 800; }
   [data-look="clubhouse"] .message[data-kind] .copy { line-height: 1.4; }
-  [data-look="clubhouse"] .mention { font-weight: 700; }
   /* A message to the person: the name is filled, and a thin line runs down the edge. The bubble stays the same. */
   [data-look="clubhouse"] .mention.at-person { background: var(--accent); color: var(--on-accent); }
   [data-look="clubhouse"] .message[data-to-person] .body { box-shadow: inset 3px 0 var(--accent); }
-  /* The person's own messages stand out: filled, with the face at the right. In a one-on-one chat there is no face. */
-  [data-look="clubhouse"] .message[data-role="operator"] .body {
+  /* The person's own messages stand out: filled, with the sharp corner at the top right. In a one-on-one chat there is no face. */
+  [data-look="clubhouse"] .message[data-role="operator"]:not([data-other]) .body {
     border-color: var(--mine);
     border-radius: 14px 4px 14px 14px;
     background: var(--mine);
     color: var(--on-mine);
   }
-  [data-look="clubhouse"] .message[data-role="operator"] .body :is(.by, .by time, .stamp[data-place="line"], .name, .fold, .reference a, figcaption, .image p) { color: inherit; }
-  [data-look="clubhouse"] .message[data-role="operator"] .body :is(a, th, blockquote) { color: inherit; }
-  [data-look="clubhouse"] .message[data-role="operator"] .body :is(.mention, code) {
+  [data-look="clubhouse"] .message[data-role="operator"]:not([data-other]) .body :is(.by, .by time, .group-time, .stamp[data-place="line"], .name, .fold, .reference a, figcaption, .image p) { color: inherit; }
+  [data-look="clubhouse"] .message[data-role="operator"]:not([data-other]) .body :is(a, th, blockquote) { color: inherit; }
+  [data-look="clubhouse"] .message[data-role="operator"]:not([data-other]) .body :is(.mention, code) {
     background: color-mix(in srgb, var(--on-mine) 18%, transparent);
     color: inherit;
   }
-  [data-look="clubhouse"] .message[data-role="operator"] .body pre { color: var(--text); }
-  [data-look="clubhouse"] .message[data-role="operator"] .body pre code { background: none; }
+  [data-look="clubhouse"] .message[data-role="operator"]:not([data-other]) .body pre { color: var(--text); }
+  [data-look="clubhouse"] .message[data-role="operator"]:not([data-other]) .body pre code { background: none; }
 }
-/* On a wide page it is text on the page, and only the person's own one has a ground (messages/bubble.css). */
-@media (min-width: 44.0625rem) {
+/* On a wide page a one-on-one chat has text on the page, and only the person's own message has a ground
+   (messages/bubble.css). A group room keeps the bubbles (room-feed/room-feed.css), with the corners and the faces of a phone. */
+@media (min-width: 44.0625rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   [data-look="clubhouse"] .room .message[data-kind="message"] > .face { --face: 1.625rem; }
   [data-look="clubhouse"] .message[data-kind="message"] .by { min-block-size: 1.625rem; margin-block-end: .1875rem; padding-inline-start: 2.125rem; }
+  /* The space of the bubble and its line. */
+  [data-look="clubhouse"] .room[data-form="group"] .message[data-kind="message"] > .face { margin: calc(.5rem + 1px) calc(.875rem + 1px) 0; }
+  /* The plain line is made for the page and is hard to see on a bubble. */
+  [data-look="clubhouse"] .room[data-form="group"] .message[data-kind="message"] :is(.copy :is(th, td, pre), .pitch) {
+    border-color: color-mix(in srgb, var(--text) 20%, transparent);
+  }
   [data-look="clubhouse"] .message[data-kind] .by time { font-size: .6875rem; }
   [data-look="clubhouse"] .message[data-kind] .name { font-size: .8125rem; font-weight: 600; }
-  [data-look="clubhouse"] .mention { font-weight: 500; }
   /* The name of the person has the main color, so that a message to the person is still found. */
   [data-look="clubhouse"] .mention.at-person { color: var(--accent); }
 }
@@ -445,7 +456,7 @@
 [data-look="clubhouse"] .message[data-kind] .copy :is(th, td) { padding: 6px 10px 6px 0; vertical-align: top; border: 0; border-block-end: 1px solid var(--line); }
 [data-look="clubhouse"] .message[data-kind] .copy th { background: none; color: var(--muted); }
 [data-look="clubhouse"] .message[data-kind] .copy a { color: inherit; }
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   [data-look="clubhouse"] .message[data-new] .body { border-inline-start: 4px solid var(--signal); }
   [data-look="clubhouse"] .message[data-kind] .copy pre {
     border: 0;
@@ -456,7 +467,7 @@
   [data-look="clubhouse"] .message[data-kind] .copy :not(pre) > code { background: var(--page); }
   [data-look="clubhouse"] .message[data-kind] .copy a { font-weight: 700; }
 }
-@media (min-width: 44.0625rem) {
+@media (min-width: 44.0625rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   [data-look="clubhouse"] .message[data-kind] .copy :not(pre) > code { background: var(--mark); }
   [data-look="clubhouse"] .message[data-kind] .copy a { font-weight: 600; }
 }
@@ -497,13 +508,25 @@
   color: var(--text);
   box-shadow: 0 8px 24px var(--shadow);
 }
-@media (max-width: 44rem) {
+@media (max-width: 44rem), (pointer: coarse) and (max-height: 30rem) and (max-width: 60rem) {
   [data-look="clubhouse"] .member-menu { border-width: 1px 0 0; border-radius: 18px 18px 0 0; }
 }
-[data-look="clubhouse"] .room .menu-items button {
+[data-look="clubhouse"] .member-menu .menu-items > button {
   border-radius: 0;
   border-block-start: 1px solid var(--line);
   color: var(--text);
+  font-weight: 600;
+}
+/* The entry with the focus has the one highlight, as the selected row of the picker. The mouse gives an entry the focus
+   (member-menu.js, not-sent.js), so hover and press draw nothing of their own. */
+[data-look="clubhouse"] .member-menu .menu-items > button:not(:focus) { background-color: transparent; }
+[data-look="clubhouse"] .member-menu .menu-items > button:focus {
+  background-color: var(--current);
+  box-shadow: inset 4px 0 var(--signal);
+}
+/* Forced colors take the ground and the bar away, so the outline stays there. */
+@media (forced-colors: none) {
+  [data-look="clubhouse"] .member-menu .menu-items > button:focus { outline: none; }
 }
 [data-look="clubhouse"] .menu-note { font-size: .8125rem; }
 [data-look="clubhouse"] .draft-image {
@@ -577,6 +600,6 @@
 @media (prefers-reduced-motion: reduce) {
   [data-look="clubhouse"] .face[data-busy]::after { animation: none; }
 }
-@media (min-width: 50rem) {
+@media (min-width: 50rem) and (not ((pointer: coarse) and (max-height: 30rem) and (max-width: 60rem))) {
   [data-look="clubhouse"] { --face: 48px; }
 }

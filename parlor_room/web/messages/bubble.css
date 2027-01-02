@@ -2,7 +2,7 @@
 .message { position: relative; min-width: 0; }
 .message > .body { position: relative; min-width: 0; }
 .message[data-kind="message"] > .body { padding: .5rem .625rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--raised); }
-.message[data-kind="message"][data-role="operator"] > .body { background: var(--bubble); }
+.message[data-kind="message"][data-role="operator"]:not([data-other]) > .body { background: var(--bubble); }
 .message[data-kind="notice"] { color: var(--muted); }
 .message .copy { min-width: 0; margin-block: 0; font-size: .875rem; line-height: 1.4; }
 /* A bubble can be wider than a line of text should be. Code and tables take the whole width. */
@@ -40,6 +40,8 @@
    of a room marks the message of another person with data-other (room-feed/index.js). */
 @media (min-width: 44.0625rem) {
   .message[data-kind="message"] > .body { padding: 0; border: 0; border-radius: 0; background: none; }
+  /* A group room keeps its bubbles (room-feed/room-feed.css), and so their corners. */
+  .room[data-form="group"] .message[data-kind="message"][data-role] > .body { border-radius: .5rem; }
   .message[data-kind="message"][data-role="operator"] > .body { background: none; }
   .message[data-kind="message"][data-role="operator"]:not([data-other]) > .body {
     justify-self: end;

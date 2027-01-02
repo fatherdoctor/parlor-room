@@ -2,6 +2,8 @@
 
 Send pastes one literal line into the verified foreground session. The
 transcript confirms delivery, which may happen after the current reply.
+The paste and its Enter each name the cursor of a look that saw no open menu:
+a question or a plan that opens after the look moves it, and no key goes out.
 
 Stop presses Escape once for the turn that the page showed. Escape names no
 turn, so the gate proves what it can: the screen shows a turn at work with the
@@ -27,8 +29,13 @@ import threading
 import time
 from pathlib import Path
 
-from . import pictures
+from . import files, pictures
 from .audit import audit
+from .claude_terminal_parts import (
+    LAST_SIGN, PASTED_SIGN, SIGN_WAIT, TEXT_WAIT, PictureBoxRedrawing, PictureSend, PictureWaitExpired,
+    bare, claude_screen_for_send, drawn_row, last_number, shown_number,
+)
+from .latest_turn import NO_TURN, LatestTurn
 from .local_socket import clear_socket, peer_identity, unix_server
 from .messages import MAX_JSON, typed_text, validate_message
 from .permission_relay import VERBS as PERMISSION_VERBS, permission_reply
@@ -37,8 +44,8 @@ from .terminal_gate import AgentEnded, CURSOR_FORMAT, DeliveryUnconfirmed, VIM_B
 from .terminal_owner import RegisteredGate, read_registration
 from .terminal_readiness import PROMPT_PREFIXES, box_top, cells, is_rule_line, picture_box, shows
 from .transcript import (
-    CLAUDE_INTERRUPTS, HistoryScan, MAX_HISTORY_SCAN, MAX_RECORD, MAX_TAIL, NEW, claude_hidden, claude_user_text,
-    complete_lines_backwards, is_written, new_place, picture_record, proofs,
+    CLAUDE_INTERRUPTS, HistoryScan, MAX_HISTORY_SCAN, MAX_RECORD, NEW, claude_enqueued, claude_hidden,
+    claude_user_text, complete_lines_backwards, is_written, matches_receipt, new_place, picture_record, proofs,
 )
 
 
@@ -51,25 +58,12 @@ STOP_PAUSE = 5
 STOP_DEADLINE = 1.3
 # How many pressed turns the gate remembers. Only the latest turn of the transcript can be stopped at all.
 PRESSED_TURNS = 64
-# Separate waits let a picture sign and pasted text be verified independently.
-TEXT_WAIT = 1.5
-SIGN_WAIT = TEXT_WAIT
-# The sign of a picture at the end of the box, its row breaks taken out. Claude Code counts the pictures of its whole
-# life, also those that were never sent, so the number says nothing about this message.
-LAST_SIGN = re.compile(r"\[Image ?#([0-9]{1,6})\] ?\Z")
-# The sign of a folded text at the end of the box, its white space taken out. It shares the counter of the pictures.
-PASTED_SIGN = re.compile(r"\[Pastedtext#([0-9]+)(?:\+[0-9]+lines?)?\]\Z")
-
-
-def last_number(box):
-    """The number of the picture sign at the end of the box, or None."""
-    found = LAST_SIGN.search(box.replace("\n", ""))
-    return found[1] if found else None
-
-
-def bare(text):
-    """A text with no white space, to compare what a terminal wrapped or spaced."""
-    return "".join(text.split())
+# How much of the end of the transcript `show` reads. The agent waits for this command, so its open call of the
+# command stands in the end; a history of gigabytes before it costs no read.
+SHOW_TAIL = 16 * 1024 * 1024
+# Claude Code can write the record of the call a moment after the command has started: how long `show` looks for it,
+# and the pause between two looks, in seconds.
+SHOW_WAIT, SHOW_PAUSE = 2, 0.1
 
 
 def record_text(row):
@@ -111,6 +105,8 @@ def turn_prompt(row):
 
 class ClaudeGate(RegisteredGate):
     default_modal_markers = ("do you want to proceed?", "allow?", "allow once?")
+    # The guards of a send name the cursor, and the output of a turn moves it.
+    looks = 8
     # The `PermissionRelay` that the helper attached, or None.
     permissions = None
 
@@ -134,6 +130,7 @@ class ClaudeGate(RegisteredGate):
         # The memory of Stop. It ends with the gate, so the pause also runs from the start of the gate.
         self.pressed_turns = []
         self.last_escape = time.monotonic()
+        self.turns = LatestTurn(self.turn_in)
         # Where the conversations of this session lie: `follow` leaves it for no path. Claude Code keeps the files
         # of one project in one folder, so the folder of the registered transcript is the root when none is named.
         root = config.get("transcript_root")
@@ -142,6 +139,8 @@ class ClaudeGate(RegisteredGate):
         self.transcript_root = Path(root) if root is not None else self.transcript.parent
         # Requests of the send socket pass one at a time; only a running picture send lets others go by.
         self.turnstile, self.picturing = threading.RLock(), False
+        self.late_picture = None
+        self.menu_refusal = None
 
         # An attended gate starts through the helper instead of serve(). Its wake socket is separate.
         if hasattr(self, "helper") and not hasattr(self, "wake"):
@@ -160,8 +159,87 @@ class ClaudeGate(RegisteredGate):
         """On the path of `search`, so a helper that asks for the word gets it too: the pictures folder names
         the socket of the new process."""
         super().relinked()
+        self.late_picture = None
         if getattr(self, "announced", False):
             self.announce()
+
+    def verify_submission(self):
+        """The state of `RegisteredGate.verify_submission`, and None while a Claude menu is open."""
+        self.menu_refusal = None
+        state = super().verify_submission()
+        # The cursor can move here, as it does in a turn: the guards of the paste and of Enter compare it.
+        if state is None or claude_screen_for_send(self, state, require_steady=False) is None:
+            return None
+        return state
+
+    def paste_guard(self, state):
+        """Bind a Claude paste to the cursor of a look that saw no open menu."""
+        cursor = claude_screen_for_send(self, state)
+        return (CURSOR_FORMAT, f"{state[0]}:{cursor[0]}:{cursor[1]}") if cursor is not None else None
+
+    def enter_guard(self, state, deadline):
+        """The same for Enter: on a menu that opened after the look, Enter would take the marked choice."""
+        try:
+            self.remaining(deadline)
+            return self.paste_guard(state)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+
+    def moved(self):
+        return self.menu_refusal is None and self.look is not None and not self.cursor_steady
+
+    def refused(self):
+        if self.agent_ended():
+            raise AgentEnded
+        if self.menu_refusal is None:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                self.inspect()
+                self.menu_refusal = self.open_menu()
+        return False
+
+    def send(self, request, uid):
+        self.menu_refusal = None
+        return super().send(request, uid)
+
+    def paste(self, message, state, deadline):
+        if self.late_picture is None or self.trial.word is not None:
+            return super().paste(message, state, deadline)
+        attempt = pictures.Attempt([])
+        delivery = PictureSend(self, state, deadline, attempt)
+        try:
+            sent = delivery.type_message(message, text_only=True)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            if attempt.state == "unsure" or delivery.pasted or delivery.paste_uncertain:
+                raise DeliveryUnconfirmed from error
+            return self.refused()
+        if not sent and (attempt.state == "unsure" or delivery.pasted or delivery.paste_uncertain):
+            raise DeliveryUnconfirmed
+        return sent
+
+    def received(self, source, message, sent_at, deadline):
+        """`Gate.received`, and whether the row that proved the send was the enqueue at Enter or the prompt itself.
+        The word is written here and nowhere else: `waits_in_queue` is False for Claude, so a send that the gate
+        accepts always comes through here, and a send that it refuses is no send."""
+        start = source.tell()
+        seen = super().received(source, message, sent_at, deadline)
+        stop = source.tell()
+        if seen:
+            self.late_picture = None
+        self.queued = bool(seen) and self.enqueued(source, start, stop, message, sent_at)
+        return seen
+
+    def enqueued(self, source, start, stop, message, sent_at):
+        """True when the first row between `start` and `stop` that proves `message` is a queue enqueue. The gate has
+        read these rows once already, and this pass ends at the row that it matched."""
+        source.seek(start)
+        while source.tell() < stop:
+            try:
+                row = json.loads(source.readline())
+            except (ValueError, RecursionError):
+                continue
+            if matches_receipt(row, "claude", message, sent_at):
+                return claude_enqueued(row)
+        return False
 
     # The transcript
 
@@ -234,43 +312,32 @@ class ClaudeGate(RegisteredGate):
             return None
         return source
 
-    def rows(self, source, start=None):
-        """Complete JSON rows from start (default: the bounded tail) to the end."""
-        size = os.fstat(source.fileno()).st_size
-        tail = start is None
-        if tail:
-            start = max(0, size - MAX_TAIL)
-        source.seek(start)
-        lines = source.read(min(max(size - start, 0), MAX_TAIL)).split(b"\n")
-        if tail and start > 0:
-            # The tail can start inside a record.
-            lines = lines[1:]
-        rows = []
-        for line in lines[:-1]:
-            try:
-                row = json.loads(line)
-            except (ValueError, RecursionError):
-                continue
-            if isinstance(row, dict):
-                rows.append(row)
-        return rows
-
     def interrupted(self, row):
         text = record_text(row)
         return text is not None and text.startswith(self.interrupt_prefixes) if self.interrupt_prefixes else False
 
     def latest_turn(self, source):
         """`(id, text)` of the operator prompt that started the latest turn. The ID is None without a turn or
-        without a valid ID; the text is None for a prompt that is not one plain text."""
-        turn = text = None
-        for row in self.rows(source):
-            if self.interrupt_prefixes and self.interrupted(row):
-                turn = text = None
-            elif turn_prompt(row):
-                uuid = row.get("uuid")
-                turn = uuid if isinstance(uuid, str) and TURN_ID.fullmatch(uuid) else None
-                text = claude_user_text(row)
-        return turn, text
+        without a valid ID; the text is None for a prompt that is not one plain text. The page's offer and the press
+        of Stop both ask here."""
+        return self.turns.read(source)
+
+    def turn_in(self, line):
+        """What one row says about the latest turn, for `LatestTurn`."""
+        if b'"user"' not in line and b"\\u" not in line:
+            return None  # A JSON Unicode escape can hide the user role.
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(row, dict):
+            return None
+        if self.interrupted(row):
+            return NO_TURN
+        if not turn_prompt(row):
+            return None
+        uuid = row.get("uuid")
+        return uuid if isinstance(uuid, str) and TURN_ID.fullmatch(uuid) else None, claude_user_text(row)
 
     def current_turn(self, source):
         """The record id of the operator prompt that started the latest turn, or None."""
@@ -286,11 +353,15 @@ class ClaudeGate(RegisteredGate):
         if self.picturing:
             return {"ready": False, "reason": "busy", "available": True, "generation": self.generation,
                     "owner_process": {"pid": self.owner_pid, "start_ticks": self.owner_ticks},
-                    "pictures": True, "controls": dict.fromkeys(self.controls(), False)}
+                    "pictures": True, "files": True, "controls": dict.fromkeys(self.controls(), False)}
         result = super().status()
-        result["pictures"] = True
+        result["pictures"] = result["files"] = True
         result["controls"] = self.controls()
         result["turn"] = None
+        menu = self.open_menu()
+        if menu is not None:
+            result["ready"] = False
+            result["menu"] = menu
         # A question that Stop can answer with no is open (`at_question`). The look gives it no phase when its
         # word is `dialog`, and its turn is not over: the turn is read for it too. No other `dialog` has this word.
         question = result["question"] = self.at_question()
@@ -343,14 +414,50 @@ class ClaudeGate(RegisteredGate):
         if hasattr(self, "helper"):
             with self.turnstile:
                 self.helper.keep_up()
+        # The turnstile is free from here on: a send of a person does not wait for these looks.
+        deadline = time.monotonic() + SHOW_WAIT
+        calls = self.show_calls()
+        missing = {"accepted": False, "reason": "The call is not in the chat yet. Try again"}
+        while True:
+            if calls is None:
+                return {"accepted": False}
+            if len(calls) > 1 or not self.owner_current() or not Identity.descends(pid, uid, process):
+                return {"accepted": False, "reason": "Run it alone"}
+            if calls:
+                break
+            if time.monotonic() + SHOW_PAUSE > deadline:
+                return missing
+            time.sleep(SHOW_PAUSE)
+            if time.monotonic() > deadline:
+                return missing
+            calls = self.show_calls()
+            if time.monotonic() > deadline:
+                return missing
+        caption = pictures.one_line(request["caption"])
+        value = pictures.issue(data, caption, self.picture_session(), next(iter(calls)))
+        return {"accepted": True, "picture": value, "caption": caption}
+
+    def show_calls(self):
+        """The IDs of the open calls of the `show` command in the end of the transcript, from one look. None when
+        the file is another account's, or a record in the end is cut or too long."""
         calls = {}
         with self.open_transcript(None) as source:
-            # A partial tail cannot exclude a second open call.
-            if os.fstat(source.fileno()).st_uid != self.uid:
-                return {"accepted": False}
+            info = os.fstat(source.fileno())
+            if info.st_uid != self.uid:
+                return None
+            # The open call stands in the end of the transcript, because the agent waits for this command:
+            # only the last SHOW_TAIL bytes are read, and an open call older than them does not count. The
+            # window is read line by line, because a cut record must refuse here, not be skipped.
+            start = max(0, info.st_size - SHOW_TAIL)
+            source.seek(start)
+            if start > 0:
+                # The end can start inside a record; the first piece of a cut line is no whole line.
+                source.readline()
             while line := source.readline(MAX_RECORD + 1):
+                # A last line without its end can hold a second open call, so it refuses; a record over
+                # MAX_RECORD refuses too.
                 if len(line) > MAX_RECORD or not line.endswith(b"\n"):
-                    return {"accepted": False}
+                    return None
                 if b'"tool_use"' not in line and b'"tool_result"' not in line:
                     continue
                 row = json.loads(line)
@@ -369,11 +476,7 @@ class ClaudeGate(RegisteredGate):
                         if (isinstance(command, str) and re.search(r"(?:^|[\s/])parlor-room\s+show(?:\s|$)", command)
                                 and pictures.is_name(block.get("id"))):
                             calls[block["id"]] = True
-        if len(calls) != 1 or not self.owner_current() or not Identity.descends(pid, uid, process):
-            return {"accepted": False, "reason": "Run it alone"}
-        caption = pictures.one_line(request["caption"])
-        value = pictures.issue(data, caption, self.picture_session(), next(iter(calls)))
-        return {"accepted": True, "picture": value, "caption": caption}
+        return calls
 
     def send_pictures(self, request, uid, records):
         if uid != self.caller_uid:
@@ -395,6 +498,9 @@ class ClaudeGate(RegisteredGate):
             with held, contextlib.ExitStack() as stack:
                 stack.callback(setattr, self, "picturing", False)
                 state = self.verify_submission()
+                if self.menu_refusal is not None:
+                    attempt.reason = self.menu_refusal
+                    return
                 # A relink on trial takes one plain line and no other key.
                 if (state is None or self.trial.word is not None
                         or request.get("owner_generation") != self.generation):
@@ -420,6 +526,19 @@ class ClaudeGate(RegisteredGate):
                         delivery.receipt(request, start, sent_at, message)
 
         return pictures.attempt(request.get("submission"), records, submit)
+
+    def put_file(self, request, uid, data):
+        """Keep one file for the agent to read. It types nothing and holds no input lock: the message that names the file
+        is an ordinary send that follows."""
+        if uid != self.caller_uid:
+            return {"accepted": False}
+        if hasattr(self, "helper"):
+            with getattr(self, "turnstile", None) or contextlib.nullcontext():
+                self.helper.keep_up()
+        if not self.enabled() or not self.owner_current() or request.get("owner_generation") != self.generation:
+            return {"accepted": False}
+        header = request["file"]
+        return {"accepted": True, "path": files.OwnFiles().keep(header["id"], header["name"], data)}
 
     # Stop
 
@@ -491,7 +610,7 @@ class ClaudeGate(RegisteredGate):
             if source is None:
                 return "ended", False
             with source:
-                latest, text = self.latest_turn(source)
+                latest, text = self.turns.read(source, fresh=True)
             if latest != turn:
                 return "ended", False
             # 5 before 4: the memory is taken before the key goes out, so no failure can press again.
@@ -516,280 +635,6 @@ class ClaudeGate(RegisteredGate):
                 return "pressed", self.clear_returned(text)
             except Exception:  # The key is out, and that is the answer.
                 return "pressed", False
-
-
-class PictureBoxRedrawing(ValueError):
-    """The composer is visible but its cursor does not agree with its text."""
-
-
-class PictureWaitExpired(ValueError):
-    """The expected composer did not become readable and ready in time."""
-
-
-def drawn_row(rows, y):
-    """The last text row of the drawn composer, or None. The cursor can still stand on a row of the box from before,
-    but a cursor on a prompt outside the composer belongs to something else."""
-    if box_top(rows, y) is not None:
-        return y
-    last = next((at for at in range(len(rows) - 2, 0, -1) if is_rule_line(rows[at + 1])), None)
-    top = None if last is None else box_top(rows, last)
-    if top is None or (not top < y <= last and y < len(rows) and rows[y].lstrip().startswith(PROMPT_PREFIXES)):
-        return None
-    return last
-
-
-class PictureSend:
-    """One locked sequence. Every wait accepts only the previous box or the expected next box."""
-
-    def __init__(self, gate, state, deadline, attempt):
-        self.gate, self.state, self.deadline, self.attempt = gate, state, deadline, attempt
-        self.ours = ""
-        self.pasted = False
-        self.wait_until = deadline
-        self.pane = gate.pane
-
-    def look(self, off=False):
-        gate = self.gate
-        gate.remaining(self.deadline)
-        if not gate.owner_current() or gate.program() != self.state[2]:
-            raise ValueError
-        reason, seen = gate.inspect(input_off=off)
-        marker = self.state[0].rsplit(":", 1)[0] + f":{int(off)}"
-        if (seen != (marker, self.state[1]) or not gate.look
-                or gate.pane != self.pane or reason == "dialog" or not gate.program_accepted(self.state[2])
-                or gate.program() != self.state[2] or not gate.owner_current() or not gate.enabled()):
-            raise ValueError
-        _, rows, x, y, steady = gate.look
-        # The session name and draft can contain status words. Scan outside the composer.
-        last = drawn_row(rows, y)
-        top = box_top(rows, last) if last is not None else None
-        above = rows[max(0, top - 2):top] if top is not None else rows[:1]
-        band = "\n".join(above + rows[(y if last is None else last) + 1:])
-        if any(badge in band for badge in VIM_BADGES) or "compacting" in band.casefold():
-            raise ValueError
-        aside = r"stashed|saved prompt|prompt saved|ctrl\+s.*(?:restore|bring back|swap)|draft.*aside"
-        if not self.attempt.aside and re.search(aside, band, re.I):
-            self.attempt.reason = "draft"
-            raise ValueError
-        _, empty, cursor = gate.screen_hints()
-        box = picture_box(rows, x, y, empty_rows=empty, prompt_cursor_x=cursor)
-        if box is None:
-            # A cursor at the drawn end can identify the composer for polling only.
-            if last is not None and picture_box(rows, cells(rows[last]) or 2, last,
-                                                empty_rows=empty, prompt_cursor_x=cursor) is not None:
-                raise PictureBoxRedrawing
-            raise ValueError
-        if not steady:
-            raise ValueError
-        return box, (marker, *self.state[1:]), x, y
-
-    def whole_box(self, until, *, off=False):
-        while time.monotonic() < until:
-            try:
-                look = self.look(off)
-            except PictureBoxRedrawing:
-                pause = until - time.monotonic()
-                if pause > 0:
-                    time.sleep(min(0.025, pause))
-            else:
-                if time.monotonic() < until:
-                    return look
-                break
-        raise PictureWaitExpired
-
-    def text_fits(self, box, before, message):
-        """True when the box holds `before` and the text, with at most one space between them: Claude Code 2.1.358 puts
-        one there. It folds a long text into a sign with the number of its line breaks."""
-        number = last_number(before)
-        if number is None:
-            return shows(box, before + message)
-        if any(shows(box, before + gap + message) for gap in ("", " ")):
-            return True
-        folded = PASTED_SIGN.search(bare(box))
-        if not folded or int(folded[1]) <= int(number):
-            return False
-        breaks = message.count("\n")
-        lines = f" +{breaks} line{'s' if breaks > 1 else ''}" if breaks else ""
-        sign = f"[Pasted text #{folded[1]}{lines}]"
-        return any(shows(box, before + gap + sign) for gap in ("", " "))
-
-    def expect(self, wanted, previous, wait=TEXT_WAIT):
-        """Wait for the next box. `wanted` holds the boxes that fit, or is a function that knows one."""
-        fits = wanted if callable(wanted) else lambda box: any(shows(box, value) for value in wanted)
-        until = min(self.wait_until, time.monotonic() + wait)
-        while time.monotonic() < until:
-            box = self.whole_box(until)[0]
-            if fits(box):
-                self.ours = box
-                return
-            if not any(shows(box, value) for value in previous):
-                raise ValueError
-            time.sleep(min(0.025, max(0, until - time.monotonic())))
-        raise PictureWaitExpired
-
-    def paste(self, value, wanted, wait=TEXT_WAIT):
-        gate = self.gate
-        name = "parlor-" + secrets.token_hex(8)
-        gate.call("load-buffer", "-b", name, "-", data=value.encode(), timeout=gate.remaining(self.deadline))
-        try:
-            box, state, x, y = self.whole_box(min(self.wait_until, time.monotonic() + TEXT_WAIT))
-            if box != self.ours:
-                raise ValueError
-            condition = gate.pane_condition(CURSOR_FORMAT, f"{state[0]}:{x}:{y}", state[2])
-            flags = "-p -r" if "\n" in value else "-p"
-            result = gate.call("if-shell", "-F", "-t", self.pane, condition,
-                               f"paste-buffer {flags} -b {name} -t {self.pane} ; display-message -p pasted",
-                               "display-message -p stale", timeout=gate.remaining(self.deadline))
-            if result.strip() != b"pasted":
-                raise ValueError
-            self.pasted = True
-        finally:
-            with contextlib.suppress(OSError, subprocess.SubprocessError):
-                gate.call("delete-buffer", "-b", name, timeout=0.2)
-        plain = self.ours + value
-        try:
-            self.expect(wanted, (self.ours, plain, f"{self.ours} {value}"), wait)
-        except (ValueError, OSError, subprocess.SubprocessError) as error:
-            # What stands there now is ours when it is the box from before, with or without what was pasted. Claude Code
-            # can add white space, and a path can stay a path. Any other box is not ours, and `cleanup` leaves it alone.
-            seen = None
-            try:
-                if isinstance(error, PictureWaitExpired):
-                    box = self.whole_box(min(self.deadline, time.monotonic() + TEXT_WAIT))[0]
-                else:
-                    box = self.look()[0]
-                fits = wanted(box) if callable(wanted) else any(shows(box, value) for value in wanted)
-                if fits or bare(box) in (bare(self.ours), bare(plain)):
-                    seen = box
-            finally:
-                self.ours = seen
-            raise
-
-    def guarded(self, key):
-        gate = self.gate
-        box, state, x, y = self.whole_box(min(self.wait_until, time.monotonic() + TEXT_WAIT))
-        if box != self.ours or not box:
-            return False
-        condition = gate.pane_condition(CURSOR_FORMAT, f"{state[0]}:{x}:{y}", state[2])
-        enable = f"select-pane -e -t {self.pane}"
-        # Arm the independent timer first, in the same tmux command that disables input.
-        freeze = (f'run-shell -b -d 2 -C "{enable}" ; select-pane -d -t {self.pane} ; '
-                  'display-message -p frozen')
-        if gate.call("if-shell", "-F", "-t", self.pane, condition, freeze, "display-message -p stale",
-                     timeout=gate.remaining(self.deadline)).strip() != b"frozen":
-            return False
-        restored = False
-        try:
-            time.sleep(0.1)
-            # Keep the retry well inside the independent input restore timer.
-            box, state, x, y = self.whole_box(min(self.wait_until, time.monotonic() + 0.5), off=True)
-            if box != self.ours:
-                return False
-            gate.remaining(self.deadline)
-            if key == "Enter":
-                self.attempt.state = "unsure"
-            result = gate.guarded_key(state, x, y, key, self.deadline, enable=True)
-            restored = result in (b"sent", b"cleared", b"stale")
-            if result == b"stale":
-                self.attempt.state = "unsent"
-            return result == (b"sent" if key == "Enter" else b"cleared")
-        finally:
-            if not restored:
-                gate.call("select-pane", "-e", "-t", self.pane)
-
-    def type_message(self, message):
-        attempt = self.attempt
-        box, state, x, y = self.whole_box(min(self.wait_until, time.monotonic() + TEXT_WAIT))
-        try:
-            if box:
-                attempt.reason = "draft"
-                if "[Image #" in box or self.gate.guarded_key(state, x, y, "C-s", self.deadline) != b"swapped":
-                    return False
-                attempt.aside = True
-                self.expect(("",), (box,))
-                attempt.reason = ""
-            for index, path in enumerate(pictures.checked_paths(attempt), 1):
-                if not path.isprintable():
-                    return False
-                sign = f"[Image #{index}]"
-                wanted = {self.ours + sign}
-                if self.ours and not self.ours.endswith(" "):
-                    wanted.add(self.ours + " " + sign)
-                self.paste(path, wanted | {box + " " for box in wanted}, SIGN_WAIT)
-            if message:
-                before = self.ours
-                self.paste(message, lambda box: self.text_fits(box, before, message))
-            sent = self.guarded("Enter")
-            if sent:
-                attempt.aside = False
-            return sent
-        finally:
-            if attempt.state == "unsent":
-                try:
-                    self.cleanup()
-                finally:
-                    if self.pasted:
-                        with contextlib.suppress(Exception):
-                            if self.gate.program() == self.state[2]:
-                                attempt.reason = "attached"
-
-    def cleanup(self):
-        self.wait_until = self.deadline
-        if not self.pasted and not self.attempt.aside:
-            return
-        if self.ours is None:
-            # Without an identified paste, only an already empty box permits restoring a draft.
-            box = self.look()[0]
-        else:
-            box = self.whole_box(min(self.deadline, time.monotonic() + TEXT_WAIT))[0]
-        while box and box == self.ours and time.monotonic() < self.deadline:
-            if not self.guarded("C-u"):
-                return
-            previous = box
-            self.expect(lambda seen: seen != previous, (previous,))
-            box = self.ours
-            if not bare(previous).startswith(bare(box)):
-                self.ours = None
-                return
-        if not box:
-            self.pasted = False
-        if not box and self.attempt.aside:
-            box, state, x, y = self.whole_box(min(self.deadline, time.monotonic() + TEXT_WAIT))
-            if not box and self.gate.guarded_key(state, x, y, "C-s", self.deadline) == b"swapped":
-                self.attempt.aside = False
-
-    def receipt(self, request, start, sent_at, message):
-        expected = [Path(path).name for path, _ in self.attempt.files]
-        hashes = {pictures.digest(message), pictures.digest(message.strip())}
-        last = start
-        while time.monotonic() < self.deadline:
-            try:
-                source = self.gate.open_transcript(None if request["transcript"] == NEW else request)
-            except FileNotFoundError:
-                source = None
-            if source:
-                with source:
-                    info = os.fstat(source.fileno())
-                    if info.st_uid != self.gate.uid:
-                        return
-                    size = info.st_size
-                    if size > last:
-                        last = size
-                        records = []
-                        for offset, _, line in complete_lines_backwards(source, size, HistoryScan(MAX_HISTORY_SCAN)):
-                            if offset < start:
-                                break
-                            row = json.loads(line)
-                            if isinstance(row, dict) and (record := picture_record(row)):
-                                records.append(record)
-                        for value, proof in proofs(records[::-1]).items():
-                            if (proof["names"] == expected and proof["hash"] in hashes
-                                    and sent_at - 2 <= proof["time"] <= time.time() + 2):
-                                self.attempt.state, self.attempt.message = "delivered", value
-                                return
-            if not self.gate.owner_current() or not self.gate.enabled() or self.gate.agent_ended():
-                return
-            time.sleep(0.05)
 
 
 class ClaudeHandler(socketserver.BaseRequestHandler):
@@ -837,6 +682,10 @@ class ClaudeHandler(socketserver.BaseRequestHandler):
                         raise
                     reply = gate.send_pictures(request, uid, records)
                     outcome = reply["state"]
+                elif kind == "put_file":
+                    action = "gate_file"
+                    reply = gate.put_file(request, uid, files.receive(stream, request.get("file")))
+                    outcome = "accepted" if reply["accepted"] else "refused"
                 elif kind == "status":
                     action = None
                     with turn:
@@ -845,7 +694,13 @@ class ClaudeHandler(socketserver.BaseRequestHandler):
                     action = "gate_send"
                     with turn:
                         accepted = gate.send(request, uid)
+                    # A gate that reports the word says that the text only waits in the queue of Claude Code: that
+                    # is no proof that the turn read it, so the page can take it back when the session ends.
                     reply = {"accepted": accepted}
+                    if accepted and getattr(gate, "queued", False) is True:
+                        reply["queued"] = True
+                    elif not accepted and getattr(gate, "menu_refusal", None):
+                        reply["reason"] = gate.menu_refusal
                     outcome = "confirmed" if accepted else "refused"
                 elif kind == "stop":
                     # The gate writes the one `gate_stop` record itself, with the turn and the word.
@@ -856,10 +711,6 @@ class ClaudeHandler(socketserver.BaseRequestHandler):
                     # The relay writes its own records. An answer waits for the provider, so it holds no turn here.
                     action = None
                     reply = permission_reply(gate, request, uid)
-                elif kind in UNSUPPORTED:
-                    action = f"gate_{kind}"
-                    reply = {"accepted": False, "reason": "unsupported"}
-                    outcome = "unsupported"
         except DeliveryUnconfirmed:
             reply = {"accepted": False, "reason": "unconfirmed"}
             outcome = "unconfirmed"

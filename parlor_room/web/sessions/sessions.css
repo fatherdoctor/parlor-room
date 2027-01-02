@@ -27,6 +27,11 @@
 }
 
 .session-button > .face { grid-row: 1 / span 2; grid-column: 1; align-self: center; }
+.session-button:has(> .session-host) { grid-template-rows: auto auto auto; }
+.session-button:has(> .session-host) > .face { grid-row: 1 / span 3; }
+.session-host { grid-column: 2 / -1; grid-row: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: .77rem; }
+.session-button:has(> .session-host) .session-list-status { grid-row: 3; }
+.session-button:has(> .session-host) > :is(.unread, .new-notes) { grid-row: 3; }
 /* A long name ends with "…" and has the whole first line beside the face. The title has the whole of it. */
 .session-name { grid-column: 2 / -1; grid-row: 1; min-width: 0; }
 .session-button strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -74,6 +79,9 @@
     border-width: 0;
   }
   .rail .session-button > .face { grid-row: 1 / span 2; grid-column: 1; align-self: center; }
+  .rail .session-button:has(> .session-host) { grid-template-rows: auto auto auto; }
+  .rail .session-button:has(> .session-host) > .face { grid-row: 1 / span 3; }
+  .rail .session-host { font-size: .6875rem; }
   .rail .session-name { font-size: .8125rem; }
   .rail .session-name strong { font-weight: 400; }
   .rail .session-list-status { font-size: .6875rem; gap: .25rem; }
@@ -93,6 +101,7 @@
     margin: 0;
   }
   .rail .session-button > .new-notes { inline-size: .5rem; block-size: .5rem; background: var(--accent); }
+  .rail .session-button:has(> .session-host) > :is(.unread, .new-notes) { grid-row: 3; }
   .rail .list-heading { padding-inline: .65rem; font-size: .75rem; font-weight: 500; }
 }
 

@@ -1,6 +1,7 @@
 // Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
 // The dialog "Name and icon" of the menu at a face. The test plays the route, and no request leaves it.
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
@@ -44,12 +45,15 @@ async function withRoom(run, { list = members, removed = [], sessions = [desk], 
       };
     });
     const sends = [];
+    let person; // the server sends a saved name with every list of chats
     await page.route(`${origin}/**`, async route => {
       const { pathname } = new URL(route.request().url());
-      if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site" }, sessions } });
+      if (pathname === "/api/sessions") return route.fulfill({ json: { site: { name: "Example site", ...(person && { person }) }, sessions } });
       if (pathname.startsWith("/api/room/") && route.request().method() === "POST") {
         sends.push([pathname, route.request().postDataJSON()]);
-        return route.fulfill(await answer(sends.length));
+        const given = await answer(sends.length);
+        if (pathname === "/api/room/person") person = given.json?.person ?? person;
+        return route.fulfill(given);
       }
       return serveApp(route, pathname);
     });
@@ -222,46 +226,58 @@ test("the @ name is there only with the key handles, and is sent only when it wa
   }, { list: [members[0], withHandles[1]] });
 });
 
-test("a typed name offers its short form, and a tap only fills the field", async () => {
+test("the server and rename offer fold the same names, and an offer only fills the field when pressed", async () => {
   const cases = [
-    ["Juniper the Gardener", "juniper"], ["Critic", "critic"], ["J the Gardener", "j-the-gardener"],
-    ["Fern the Gardener", "fern-the-gardener"], ["Fern", null], ["Moss", null], ["Café owner", "cafe"], ["?! …", null],
-    ["Planner-B", null], ["Room keeper", null], [`${"x".repeat(21)} y`, null],
-    // An old handle of another member is free only when it is not reserved.
-    ["Claude-A", "claude-a"], ["Kite", null], ["Kite the Builder", "kite-the-builder"],
+    ["Juniper Vale", "junipervale"], ["Café owner", "cafeowner"], ["Dr. Moss-Hill 2", "drmosshill2"],
+    ["🌿", null], ["Greenhouse Gardener Extra", "greenhousegardenerex"],
+    ["Everyone", null], ["J", null],
+    ["Juniper the Gardener", "juniperthegardener"], ["Critic", "critic"], ["J the Gardener", "jthegardener"],
+    ["Fern the Gardener", "fernthegardener"], ["?! …", null], ["Planner-B", "plannerb"],
+    ["Room keeper", "roomkeeper"], ["Claude-A", "claudea"], ["Kite the Builder", "kitethebuilder"],
   ];
+  const server = execFileSync("python3", ["-B", "-c",
+    "import json, sys; from parlor_room.site_config import default_handle; " +
+    "print(json.dumps([default_handle(name) for name in json.load(sys.stdin)]))"], {
+    cwd: path.join(__dirname, ".."), input: JSON.stringify(cases.map(([name]) => name)), encoding: "utf8",
+  });
+  assert.deepEqual(JSON.parse(server), cases.map(([, handle]) => handle));
   await withRoom(async ({ page, sends, open, face, field, at, offer }) => {
     await open(face(1));
     assert.equal(await offer.count(), 0, "nothing was typed");
-    for (const [name, expected] of cases) {
+    for (const [name, expected] of [...cases, ["Fern", null], ["Moss", null], ["Kite", null]]) {
       await field.fill(name);
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       assert.deepEqual(await offer.allTextContents(), expected ? [`Use @${expected}`] : [], name);
       assert.equal(await at.inputValue(), "planner-b", "the page does not fill the field by itself");
+      if (expected) {
+        await offer.click();
+        await offer.waitFor({ state: "detached" });
+        assert.equal(await at.inputValue(), expected, name);
+        await at.fill("planner-b");
+      }
     }
-    await field.fill("Juniper the Gardener");
-    await offer.click();
-    await offer.waitFor({ state: "detached" });
-    assert.equal(await at.inputValue(), "juniper");
     assert.deepEqual(sends, []);
-  }, { list: [{ ...withHandles[0], handle: "fern", handles: ["fern", "kite", "claude-a"], reserved: [{ handle: "kite", until: LAST_DAY }] },
+  }, { list: [{ ...withHandles[0], handle: "fern", handles: ["fern", "kite", "claudea"], reserved: [{ handle: "kite", until: LAST_DAY }] },
     withHandles[1]],
     removed: [{ id: "agy-c", handle: "moss", label: "Critic", provider: "gemini" }] });
 });
 
 test("a refusal shows at its field, keeps the edit and frees Save again", async () => {
-  const cases = [[422, "invalid_name", "name"], [422, "invalid_list_name", "list-name"],
-    [422, "invalid_room_name", "name"], [409, "name_taken", "name"], [422, "invalid_handle", "handle"],
-    [409, "handle_taken", "handle"], [422, "invalid_look", "look"],
-    [422, "invalid_face", "face"], [503, "policy_unavailable", null]];
+  // The last value is the member that the note names, or null for nobody. No @ name is asked for here.
+  const cases = [[422, "invalid_name", "name", null], [422, "invalid_list_name", "list-name", null],
+    [422, "invalid_room_name", "name", null], [409, "name_taken", "name", "Planner"], [422, "invalid_handle", "handle", null],
+    [409, "handle_taken", "handle", null], [422, "invalid_look", "look", null],
+    [422, "invalid_face", "face", null], [503, "policy_unavailable", null, null]];
   await withRoom(async ({ page, sends, dialog, open, face, field, button }) => {
     await open(face(0));
     await field.fill("Planner");
-    for (const [index, [, error, part]] of cases.entries()) {
+    for (const [index, [, error, part, holder]] of cases.entries()) {
       // The second press of the double click comes after the answer or before it: one request either way.
       await button("Save").dblclick();
       const notes = part ? dialog.locator(`[data-part="${part}"] [role=alert]`) : dialog.locator("form > [role=alert]");
       await notes.filter({ hasText: /\S/ }).waitFor();
+      const words = await notes.filter({ hasText: /\S/ }).textContent();
+      assert.deepEqual(["Planner", "Reviewer"].filter(name => words.includes(name)), holder ? [holder] : [], error);
       assert.equal((await dialog.locator("[role=alert]").allTextContents()).filter(Boolean).length, 1, error);
       if (part) {
         assert.equal(await page.evaluate(() => document.activeElement.closest("[data-part]")?.dataset.part), part, error);
@@ -322,7 +338,7 @@ for (const width of [360, 1280]) {
   });
 }
 
-test("a reserved @ name is refused with its agent and its day, and a bad form is not sent", async () => {
+test("an invalid @ name is refused without sending the form", async () => {
   await withRoom(async ({ sends, dialog, open, face, at, button }) => {
     const refused = dialog.locator('[data-part="handle"] > [role=alert]').filter({ hasText: /\S/ });
     await open(face(1));
@@ -332,18 +348,83 @@ test("a reserved @ name is refused with its agent and its day, and a bad form is
       await refused.waitFor();
     }
     assert.deepEqual(sends, []);
-    await at.fill("kite");
-    await button("Save").press("Enter");
-    await refused.filter({ hasText: "January 21" }).waitFor();
-    const words = await refused.textContent();
-    for (const part of ["@kite", "Juniper"]) assert.ok(words.includes(part), words);
-    assert.equal(sends[0][1].handle, "kite");
-    // One that the page knows no holder of, such as an agent that was taken out.
-    await at.fill("pebble");
-    await button("Save").press("Enter");
-    await refused.filter({ hasNotText: "January 21" }).waitFor();
-    assert.equal(sends.length, 2);
-  }, { list: [juniper, withHandles[1]], answer: () => ({ status: 409, json: { error: "handle_reserved" } }) });
+  }, { list: [juniper, withHandles[1]] });
+});
+
+test("name conflicts identify the holder and how to recover the name", async () => {
+  const gone = { id: juniper.id, handle: juniper.handle, label: "Rivet", provider: juniper.provider };
+  const outside = { ...juniper, id: "out.3b7a0e94d1c5", site: "outside", handle: "pebble", handles: ["pebble"], reserved: [],
+    label: "Pebble", profile: { name: "Pebble", look: "rose", face: null } };
+  // `names` is the holder that the note names, or null for nobody.
+  const groups = [
+    [false, [juniper, outside, withHandles[1]], [], [
+      { error: "handle_reserved", value: "kite", reserved: true, names: "Juniper" },
+      { error: "handle_reserved", value: "pebble", names: null },
+      { error: "handle_taken", value: "juniper", names: "Juniper" },
+      { error: "name_taken", value: "@JUNIPER", names: "Juniper" },
+      { error: "name_taken", value: "Claude desk", label: true, names: "Juniper" },
+      // An agent of another site holds no name here, and nobody in this room has the last one.
+      { error: "name_taken", value: "Pebble", names: null },
+      { error: "handle_taken", value: "moss", names: null },
+    ]],
+    [true, [withHandles[1]], [gone], [
+      // The server's answer has the chat name, and the snapshot only the label.
+      { error: "handle_reserved", value: "kite", reserved: true, names: "Juniper" },
+      { error: "handle_taken", value: "juniper", names: "Rivet" },
+      { error: "name_taken", value: "Juniper", names: "Rivet" },
+      // The label, which no dialog changes, and a chat name that the snapshot does not have.
+      { error: "name_taken", value: "Rivet", label: true, names: "Rivet" },
+      { error: "handle_taken", value: "rivet", label: true, names: "Rivet" },
+      { error: "name_taken", value: "Scout", names: null },
+      { error: "handle_taken", value: "scout", names: null },
+    ]],
+  ];
+  for (const [out, list, removed, cases] of groups) {
+    let reply;
+    await withRoom(async ({ sends, dialog, open, face, at, field, button }) => {
+      for (const { error, value, reserved, label, names } of cases) {
+        reply = { error, ...(reserved && { agent: gone.id, name: "Juniper", until: LAST_DAY }) };
+        const input = error === "name_taken" ? field : at;
+        const before = sends.length;
+        await open(face(list.length - 1));
+        await input.fill(value);
+        await button("Save").press("Enter");
+        const note = dialog.locator('[role="alert"]').filter({ hasText: /\S/ });
+        await note.waitFor();
+        const words = await note.textContent();
+        const row = `${error} ${value}, ${out ? "taken out" : "present"}: ${words}`;
+        assert.deepEqual(["Juniper", "Rivet", "Pebble", "Planner"].filter(name => words.includes(name)), names ? [names] : [], row);
+        assert.equal(await input.getAttribute("aria-invalid"), "true");
+        assert.equal(await input.inputValue(), value);
+        if (reserved) {
+          assert.match(words, /@kite/);
+          assert.match(words, /January 21/);
+          assert.match(words, /free/i);
+        } else {
+          assert.doesNotMatch(words, /January 21/, row);
+        }
+        assert.equal(/Agents/.test(words), Boolean(out && names), row);
+        // The dialog of the holder is no way to free its label.
+        assert.equal(/Name and icon/.test(words), Boolean(names && !label), row);
+        assert.equal(sends.length, before + 1);
+        assert.equal(sends.at(-1)[1][error === "name_taken" ? "name" : "handle"], value);
+        await button("Cancel").click();
+        await dialog.waitFor({ state: "detached" });
+      }
+    }, { list, removed, answer: () => ({ status: 409, json: reply }) });
+  }
+});
+
+test("a dialog that is not of a room member names nobody for a taken name", async () => {
+  await withRoom(async ({ page, dialog, field, button }) => {
+    await page.locator('.room-side .member[data-role="operator"] button.name').first().click();
+    await dialog.waitFor();
+    await field.fill("Juniper");
+    await button("Save").click();
+    const note = dialog.locator('[data-part="name"] [role=alert]').filter({ hasText: /\S/ });
+    await note.waitFor();
+    assert.doesNotMatch(await note.textContent(), /Juniper/);
+  }, { list: [juniper, withHandles[1]], answer: () => ({ status: 409, json: { error: "name_taken" } }) });
 });
 
 test("without the key reserved the dialog says nothing of old @ names", async () => {
@@ -409,7 +490,7 @@ test("the offer and the @ name work by keyboard", async () => {
     await page.keyboard.press("Enter");
     await dialog.waitFor({ state: "detached" });
     assert.deepEqual(sends.map(([, body]) => body), [{ room: "desk", member: "claude-a", name: "Juniper the Gardener",
-      handle: "juniper-2" }]);
+      handle: "juniperthegardener-2" }]);
   }, { list: withHandles });
 });
 
@@ -478,8 +559,8 @@ test("the person's own dialog saves name, color and face, and the room shows the
     assert.equal(await name.textContent(), "Juniper");
     assert.equal(await hasFocus(name), true);
     assert.equal(await page.locator(`${place}[data-color="green"] .face[data-face="fox"]`).first().isVisible(), true, place);
-    await page.locator("#open-menu").click();
-    await page.getByRole("menuitem", { name: "Settings" }).click();
+    if (!await page.locator("#rail-settings").isVisible()) await page.locator("#open-sessions").click();
+    await page.locator("#rail-settings").click();
     if (width > 704) await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Your name and icon" }).click();
     await page.locator(".person-choice", { hasText: "Juniper" }).click();
     await dialog.waitFor();

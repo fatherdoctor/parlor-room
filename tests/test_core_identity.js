@@ -42,11 +42,13 @@ async function withBrowser(run, { me = person(), channel = true } = {}) {
 
         close() { this.closed = true; }
       };
-      // The checks that run once a minute, so that no test waits for one.
+      // Keep the periodic checks available so tests can run them without waiting.
       window.everyMinute = [];
+      window.refreshChats = [];
       const { setInterval: real } = window;
       window.setInterval = (callback, ms, ...rest) => {
         if (ms === 60000) window.everyMinute.push(callback);
+        if (ms === 10000) window.refreshChats.push(callback);
         return real(callback, ms, ...rest);
       };
     }, channel);
@@ -60,6 +62,11 @@ async function withBrowser(run, { me = person(), channel = true } = {}) {
         if (pathname.startsWith("/api/")) tab.asked.push(pathname);
         await server.wait[pathname];
         const answer = () => {
+          if (pathname === server.firstFailure) {
+            server.firstFailure = null;
+            return null;
+          }
+          if (server.answers?.[pathname]) return server.answers[pathname];
           if (pathname === "/api/enroll") {
             Object.assign(server, { me: server.enrolls, signedIn: true });
             return { json: { ok: true } };
@@ -116,12 +123,12 @@ async function withBrowser(run, { me = person(), channel = true } = {}) {
 }
 
 async function signOut({ page }) {
-  await page.locator("#open-menu").click();
-  await page.locator("#open-settings").click();
+  await page.locator("#rail-settings").click();
   const sections = page.getByRole("navigation", { name: "Settings sections" });
-  if (await sections.isVisible()) await sections.getByRole("button", { name: "This device", exact: true }).click();
-  await page.getByRole("button", { name: "Sign out this device" }).click();
-  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  if (await sections.isVisible()) await sections.getByRole("button", { name: "Devices", exact: true }).click();
+  const here = page.locator("#settings-dialog .dv").first();
+  await here.getByRole("button", { name: "Sign out", exact: true }).click();
+  await here.locator(".ask").getByRole("button", { name: "Sign out", exact: true }).click();
 }
 
 test("no other request leaves before the answer of /api/me", async () => {
@@ -170,6 +177,19 @@ test("a refused person gets the sign-in screen, and a server without the route g
   }
 });
 
+test("startup recovers from a failed request without reloading", async () => {
+  for (const path of ["/api/me", "/api/sessions"]) {
+    await withBrowser(async ({ server, open }) => {
+      server.firstFailure = path;
+      const tab = await open();
+      await tab.page.locator("#notice").waitFor({ state: "visible" });
+      await tab.connected();
+      assert.equal(tab.loads, 1, path);
+      assert.equal(await tab.page.locator("#notice").isVisible(), false, path);
+    });
+  }
+});
+
 test("on focus another identity empties the page, and anything else changes nothing", async () => {
   const cases = [
     ["another account", person({ account: "moss" }), true],
@@ -206,6 +226,31 @@ test("a signed-in page with no chat still ends on a 401", async () => {
     await tab.focus();
     await until(() => tab.loads === 2, "the page loads again");
   });
+});
+
+test("a refused chat-list refresh closes an open message when no chat is selected", async () => {
+  const title = "A note";
+  const body = "Some words for later.";
+  await withBrowser(async ({ server, open }) => {
+    server.sessions = [];
+    server.answers = {
+      "/api/mail": { json: { pairs: [{ id: "desk", label: "Desk" }] } },
+      "/api/mail/list": { json: { rows: [{ id: "note", title }] } },
+      "/api/mail/item": { json: { title, body } },
+      "/api/passkey/options": { json: { purpose: "sign-in", canonical_origin: origin } },
+    };
+    const { page } = await open(`${origin}/`);
+    await page.getByRole("button", { name: "Mail", exact: true }).click();
+    await page.getByRole("button", { name: title }).click();
+    const message = page.getByText(body);
+    await message.waitFor({ state: "visible" });
+
+    server.signedIn = false;
+    server.me = refused(401);
+    await page.evaluate(() => Promise.all(window.refreshChats.map(refresh => refresh())));
+    await page.getByRole("button", { name: "Sign in with a passkey" }).waitFor({ state: "visible" });
+    assert.equal(await message.count(), 0);
+  }, { me: person({ mode: "passkey", mail: [{ id: "desk", label: "Desk" }] }) });
 });
 
 test("a sign-out in one tab empties the other one", async () => {
@@ -313,4 +358,62 @@ test("once a minute the page asks again, but only while the mail is open", async
     await minute();
     await until(() => tab.count("/api/me") > before, "the question");
   }, { me: person({ mail: [{ id: "desk", label: "Desk" }] }) });
+});
+
+test("typed chat and room drafts stay when tab storage is empty, and go on sign-out or another person", async () => {
+  const desk = { id: "desk", label: "Desk", kind: "room", form: "group", room_kind: "local" };
+  const savedDrafts = page => page.evaluate(() => Object.keys(localStorage).filter(name => name.includes("draft")));
+  const seed = async (server, open) => {
+    server.sessions = [...sessions, desk];
+    const tab = await open(`${origin}/#s=rivet`);
+    await tab.connected();
+    await tab.page.locator("#message").fill("Half for Rivet");
+    await tab.page.evaluate(() => {
+      localStorage.setItem("parlor-room-text-size", "large");
+      location.hash = "s=desk";
+    });
+    await tab.page.locator(".room .composer textarea").fill("Half for Desk");
+    return tab;
+  };
+
+  await withBrowser(async ({ server, open }) => {
+    const first = await seed(server, open);
+    await first.page.close();
+    const reopened = await open(`${origin}/#s=rivet`);
+    await reopened.connected();
+    assert.equal(await reopened.page.locator("#message").inputValue(), "Half for Rivet");
+    await reopened.page.evaluate(() => { location.hash = "s=desk"; });
+    await until(() => reopened.page.evaluate(() => document.querySelector(".room .composer textarea")?.value === "Half for Desk"), "room draft");
+  });
+
+  for (const [name, leave] of [
+    ["sign-out", async ({ tab }) => {
+      await signOut(tab);
+      await tab.emptied("sign-out");
+      return tab;
+    }],
+    ["signed out elsewhere", async ({ server, open, tab }) => {
+      await tab.page.close();
+      server.me = refused(401);
+      server.signedIn = false;
+      const next = await open(`${origin}/#s=rivet`);
+      await until(async () => (await next.status()).includes("Access required"), "sign-in screen");
+      return next;
+    }],
+    ["another person", async ({ server, open, tab }) => {
+      await tab.page.close();
+      server.me = person({ account: "moss" });
+      const next = await open(`${origin}/#s=rivet`);
+      await next.connected();
+      return next;
+    }],
+  ]) {
+    await withBrowser(async ({ server, open }) => {
+      const tab = await seed(server, open);
+      const after = await leave({ server, open, tab });
+      assert.deepEqual(await savedDrafts(after.page), [], name);
+      assert.equal(await after.page.locator("#message").inputValue(), "", name);
+      assert.equal(await after.page.evaluate(() => localStorage.getItem("parlor-room-text-size")), "large", name);
+    });
+  }
 });

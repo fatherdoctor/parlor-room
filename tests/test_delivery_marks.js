@@ -8,7 +8,7 @@ const vm = require("node:vm");
 const { css, declarations, moduleScript, web } = require("./web_source.js");
 const read = name => fs.readFileSync(path.join(web, name), "utf8");
 const settled = () => new Promise(resolve => setImmediate(resolve));
-const UNSURE = "Not sure it arrived. Look before you send it again";
+const UNSURE = "Not sure it arrived. Check options";
 
 // Enough of a DOM for lib/markdown.js and for a first draw by the vendored Preact.
 class Node {
@@ -33,6 +33,9 @@ class Node {
     return item;
   }
   replaceChildren(...items) { this.children = []; this.append(...items); }
+  get lastElementChild() { return this.children.at(-1) ?? null; }
+  get classList() { return { contains: name => this.className.split(" ").includes(name) }; }
+  remove() { this.parentNode.children.splice(this.parentNode.children.indexOf(this), 1); }
   querySelectorAll() { return []; }
   querySelector() { return null; }
   removeAttribute(key) { delete this[key]; }
@@ -135,6 +138,8 @@ function openPage(storage = new Map()) {
     waits: () => requests.length,
     // The line below each message that did not arrive.
     lines: () => env.events.children.flatMap(row => withClass(row, "again").map(node => node.textContent)),
+    // Every row in its order: the text of a message, or the finished words of a line of steps.
+    layout: () => env.events.children.map(row => row.dataset.rawText ?? withClass(row, "activity-done")[0].textContent),
     // Each message on the page with the word of its mark, or null when it has none.
     marks() {
       return env.events.children.filter(row => classes(row).includes("message")).map(row => {
@@ -205,14 +210,114 @@ async function test() {
     page.snapshot();
     await page.send("Refused", { status: 409 });
     await page.send("Lost", { status: 503 });
+    const mark = page.state.outbox[1].mark;
     assert.deepEqual(page.marks(), [["Refused", "Not sent"], ["Lost", "Not sure"]]);
-    assert.deepEqual(page.lines(), ["Not sent. Tap to try again", UNSURE]);
+    assert.deepEqual(page.lines(), ["Not sent. Check options", UNSURE]);
     assert.equal(page.env.message.value, "");
     assert.equal(page.notice.text, "");
-    page.snapshot({ events: [said("u1", "Refused"), said("u2", "Lost")] });
-    assert.deepEqual(page.marks(), [["Refused", null], ["Lost", "Received"], ["Refused", "Not sent"]],
+    page.snapshot({ events: [said("u1", "Refused"), said("u2", "Lost")], sent_as: { u2: mark } });
+    assert.deepEqual(page.marks(), [["Refused", "Not sent"], ["Refused", null], ["Lost", "Received"]],
       "a refused message never left, so an equal text is another one");
     assert.equal(page.waits(), 0);
+  }
+  {
+    // Messages that failed keep their place and their order when the chat goes on, also after a reload.
+    const storage = new Map();
+    const page = openPage(storage);
+    const before = said("u0", "Before");
+    page.snapshot({ events: [before] });
+    await page.send("Refused", { status: 409 });
+    await page.send("Lost", { status: 503 });
+    const events = [before, reply("a1", "One"), said("u1", "Two"), reply("a2", "Three")];
+    page.snapshot({ events: events.slice(0, 2) });
+    page.snapshot({ events });
+    const order = ["Before", "Refused", "Lost", "One", "Two", "Three"];
+    assert.deepEqual(page.layout(), order);
+    const reloaded = openPage(storage);
+    reloaded.snapshot({ events });
+    assert.deepEqual(reloaded.layout(), order);
+
+    // The entry before them is not loaded, so the times say where they stand.
+    const now = Math.floor(Date.now() / 1000);
+    const timed = [{ ...reply("a0", "Old"), timestamp: now - 600 }, { ...reply("a3", "New"), timestamp: now + 600 }];
+    page.snapshot({ events: timed });
+    assert.deepEqual(page.layout(), ["Old", "Refused", "Lost", "New"]);
+
+    // A saved outbox from an earlier page, without the `after` key (or even `at`), still loads cleanly.
+    const saved = "parlor-room:outbox:example";
+    const legacy = JSON.parse(storage.get(saved)).map(({ after, ...rest }) => rest);
+    legacy.push({ text: "Queued before", mark: "cd".repeat(16), generation: "gen-1", delivery: "sent", stage: "queued",
+      line: "", before: ["u0"] });
+    const legacyStorage = new Map([[saved, JSON.stringify(legacy)]]);
+    const fromLegacy = openPage(legacyStorage);
+    // The entry "u0" says that it is still the same conversation.
+    fromLegacy.snapshot({ events: [timed[0], { ...before, timestamp: now - 300 }, timed[1]] });
+    assert.deepEqual(fromLegacy.marks(), [
+      ["Old", null], ["Before", null], ["Refused", "Not sent"], ["Lost", "Not sure"], ["New", null], ["Queued before", "Not sent"],
+    ]);
+  }
+  {
+    // A message that failed inside a turn does not take the diff away from the last reply of that turn.
+    const page = openPage();
+    const call = { role: "system", kind: "tool", call_id: "c1" };
+    const events = [{ ...said("u0", "Change it"), turn_boundary: true }];
+    page.snapshot({ events });
+    await page.send("Refused", { status: 409 });
+    events.push({ ...said("s1", "Input"), ...call, summary: "Edit" },
+      { ...said("s2", "Output"), ...call, summary: "Tool result", tool_result: true, changes: [{ path: "a.js", added: 2, removed: 1 }] },
+      reply("a1", "Done"));
+    page.snapshot({ events });
+    const turn = ["Change it", "Refused", "Ran 1 tool", "Done"];
+    assert.deepEqual(page.layout(), [...turn, "Diff +2 −1"]);
+    events.push(reply("a2", "One more word"));
+    page.snapshot({ events });
+    assert.deepEqual(page.layout(), [...turn, "One more word", "Diff +2 −1"]);
+    page.press("Next");
+    assert.deepEqual(page.layout(), [...turn, "One more word", "Diff +2 −1", "Next"], "a message on its way ends no turn");
+  }
+  {
+    // A message fails between the steps of the agent: it cuts their line in two, and new steps join the last one.
+    const page = openPage();
+    const step = id => ({ ...said(id, "Output"), role: "system", kind: "tool", summary: "Read", call_id: id });
+    const events = [said("u0", "Look"), step("s1"), step("s2")];
+    page.snapshot({ events });
+    page.press("Wait");
+    events.push(step("s3"));
+    page.snapshot({ events });
+    assert.deepEqual(page.layout(), ["Look", "Ran 3 tools", "Wait"], "on its way it stands at the end");
+    await page.answer({ status: 409 });
+    assert.deepEqual(page.layout(), ["Look", "Ran 2 tools", "Wait", "Ran 1 tool"]);
+    events.push(step("s4"));
+    page.snapshot({ events });
+    assert.deepEqual(page.layout(), ["Look", "Ran 2 tools", "Wait", "Ran 2 tools"]);
+    events.push(reply("a1", "Done"));
+    page.snapshot({ events });
+    assert.deepEqual(page.layout(), ["Look", "Ran 2 tools", "Wait", "Ran 2 tools", "Done"]);
+  }
+  {
+    // Sent again, a failed message (not sent or not sure) is a new one at the end and its old row goes.
+    // An uncertain one whose entry comes late is that entry.
+    const page = openPage();
+    const events = [said("u0", "Before")];
+    page.snapshot({ events });
+    await page.send("Refused", { status: 409 });
+    await page.send("Maybe", { status: 503 });
+    await page.send("Lost", { status: 503 });
+    const lostMark = page.state.outbox[2].mark;
+    events.push(reply("a1", "One"));
+    page.snapshot({ events });
+    page.env.sendAgain(page.state, page.state.outbox[0]);
+    await page.answer({ ok: true, delivery: "confirmed" });
+    page.env.sendAgain(page.state, page.state.outbox[0]);
+    await page.answer({ ok: true, delivery: "confirmed" });
+    assert.deepEqual(page.marks(), [
+      ["Before", null], ["Lost", "Not sure"], ["One", null], ["Refused", "Received"], ["Maybe", "Received"],
+    ]);
+    events.push(said("u1", "Lost"));
+    page.snapshot({ events, sent_as: { u1: lostMark } });
+    assert.deepEqual(page.marks(), [
+      ["Before", null], ["One", null], ["Lost", "Received"], ["Refused", "Received"], ["Maybe", "Received"],
+    ]);
   }
   {
     // Messages queued behind a turn stay "Sent" until each arrives; one entry can bring several.
@@ -256,6 +361,30 @@ async function test() {
     page.heartbeat();
     assert.equal(page.waits(), 1);
   }
+  // A message that arrives late stands above the one that was sent after it and failed, also after a reload.
+  for (const [match, arrived] of [["text", "A"], ["sent_as", "Recorded A"]]) {
+    const storage = new Map();
+    const page = openPage(storage);
+    const before = said("u0", "Before");
+    page.snapshot({ events: [before] });
+    await page.send("C", { status: 409 });
+    await page.send("A");
+    page.snapshot({ delivery: "unconfirmed" });
+    const mark = page.state.outbox.at(-1).mark;
+    await page.send("B", { status: 409 });
+    assert.deepEqual(page.marks(), [["Before", null], ["C", "Not sent"], ["A", "Not sure"], ["B", "Not sent"]], match);
+
+    const events = [before, said("u1", arrived), reply("a1", "Answer")];
+    const sent_as = match === "sent_as" ? { u1: mark } : {};
+    const order = ["Before", "C", arrived, "B", "Answer"];
+    page.snapshot({ events, sent_as, delivery: null });
+    assert.deepEqual(page.layout(), order, match);
+    assert.deepEqual(page.marks(), [["Before", null], ["C", "Not sent"], [arrived, "Received"], ["B", "Not sent"], ["Answer", null]], match);
+    const reloaded = openPage(storage);
+    reloaded.snapshot({ events, sent_as });
+    assert.deepEqual(reloaded.layout(), order, `${match} after a reload`);
+    assert.deepEqual(reloaded.marks(), [["Before", null], ["C", "Not sent"], [arrived, null], ["B", "Not sent"], ["Answer", null]], `${match} after a reload`);
+  }
   {
     // The answer was lost, and the server knows better.
     const page = openPage();
@@ -266,14 +395,17 @@ async function test() {
     assert.deepEqual(page.marks(), [["Lost answer", "Received"]]);
   }
   {
-    // The same words from another device, an hour later, are not the message that nobody could confirm.
+    // The same words from another device cannot confirm a send whose answer was lost.
     const page = openPage();
     page.snapshot();
     await page.send("Yes", { status: 503 });
+    const mark = page.state.outbox[0].mark;
     const seconds = Math.floor(Date.now() / 1000);
     page.snapshot({ events: [{ ...said("u1", "Yes"), timestamp: seconds + 3600 }] });
-    assert.deepEqual(page.marks(), [["Yes", null], ["Yes", "Not sure"]]);
+    assert.deepEqual(page.marks(), [["Yes", "Not sure"], ["Yes", null]]);
     page.snapshot({ events: [{ ...said("u1", "Yes"), timestamp: seconds + 3600 }, { ...said("u2", "Yes"), timestamp: seconds + 30 }] });
+    assert.deepEqual(page.marks(), [["Yes", "Not sure"], ["Yes", null], ["Yes", null]]);
+    page.snapshot({ sent_as: { u2: mark } });
     assert.deepEqual(page.marks(), [["Yes", null], ["Yes", "Received"]]);
   }
   {
@@ -301,9 +433,54 @@ async function test() {
     const mark = page.state.outbox[0].mark;
     page.snapshot({ events: [said("u1", "Yes")], sent_as: { u1: "ab".repeat(16) } });
     page.snapshot({ events: [said("u1", "Yes")], sent_as: undefined });
-    assert.deepEqual(page.marks(), [["Yes", null], ["Yes", "Not sure"]]);
+    assert.deepEqual(page.marks(), [["Yes", "Not sure"], ["Yes", null]]);
     page.snapshot({ events: [said("u1", "Yes"), said("u2", "Other words")], sent_as: { u2: mark } });
     assert.deepEqual(page.marks(), [["Yes", null], ["Other words", "Received"]]);
+  }
+  {
+    // A send without its answer is matched by its ID only, never by its text; matching by text comes after the
+    // answer. An entry with the same text is another device's while the answer has not come back.
+    for (const [name, answerFirst, named, gone] of [
+      ["an equal text before the answer is another device's", false, false, false],
+      ["the ID matches the send before its answer", false, true, true],
+      ["an equal text after the answer is the message", true, false, true],
+    ]) {
+      const page = openPage();
+      page.snapshot();
+      page.press("Same words");
+      const mark = page.state.outbox[0].mark;
+      assert.equal(page.state.outbox[0].stage, "asked", name);
+      if (answerFirst) await page.answer({ ok: true, delivery: "pending" });
+      page.snapshot({ events: [said("u1", "Same words")], ...(named ? { sent_as: { u1: mark } } : {}) });
+      assert.equal(page.state.outbox.length, gone ? 0 : 1, name);
+      assert.deepEqual(page.marks(), gone ? [["Same words", "Received"]]
+        : [["Same words", null], ["Same words", "Sent"]], name);
+    }
+  }
+  {
+    // The transcript can be faster than the answer: an entry with the same text that came while the message had no
+    // answer is not its own then, and the answer that settles takes it, without waiting for the next snapshot.
+    const page = openPage();
+    page.snapshot();
+    page.press("Race");
+    page.snapshot({ events: [said("u1", "Race")] });
+    assert.equal(page.state.outbox.length, 1, "while the answer has not come back, the row stays");
+    await page.answer({ ok: true, delivery: "pending" });
+    assert.equal(page.state.outbox.length, 0, "the answer settles, and the entry takes the row at once");
+    assert.deepEqual(page.marks(), [["Race", "Received"]], "one row, the entry of the transcript");
+  }
+  {
+    // A sign-out while the request runs: the late answer writes no text back into the storage of the tab.
+    const storage = new Map();
+    const page = openPage(storage);
+    page.snapshot();
+    page.press("Race");
+    page.press("Waits behind it");
+    page.snapshot({ events: [said("u1", "Race")] });
+    page.env.states.clear();
+    storage.clear();
+    await page.answer({ ok: true, delivery: "pending" });
+    assert.deepEqual([...storage.keys()], [], "the storage stays empty after a sign-out");
   }
   {
     // A message that itself holds the marks of a paste: the server shows it without them.
@@ -321,9 +498,9 @@ async function test() {
     await page.send("Repeat");
     assert.deepEqual(page.marks(), [["Repeat", "Not sure"], ["Repeat", "Sent"]]);
     page.snapshot({ events: [said("u1", "Repeat")] });
-    assert.deepEqual(page.marks(), [["Repeat", "Received"], ["Repeat", "Not sure"]]);
+    assert.deepEqual(page.marks(), [["Repeat", "Not sure"], ["Repeat", "Received"]]);
     page.snapshot({ events: [said("u1", "Repeat"), said("u2", "Repeat")] });
-    assert.deepEqual(page.marks(), [["Repeat", "Received"], ["Repeat", "Received"]]);
+    assert.deepEqual(page.marks(), [["Repeat", "Not sure"], ["Repeat", "Received"], ["Repeat", null]]);
   }
   {
     // A reconnect, with the same generation or a new one, changes no mark.
@@ -346,7 +523,7 @@ async function test() {
     page.snapshot({ generation: "gen-3", send: true, events: before });
     assert.deepEqual(page.marks(), marks);
     page.snapshot({ delivery: "confirmed", events: [...before, said("u3", "Third")] });
-    assert.deepEqual(page.marks(), [...marks.slice(0, 2), ["Third", "Received"], ["Second", "Not sure"]]);
+    assert.deepEqual(page.marks(), [...marks.slice(0, 3), ["Third", "Received"]]);
     // Another conversation shows none of them, and the text that did not arrive is kept as an earlier draft.
     page.snapshot({ generation: "gen-4", delivery: null, events: [said("n1", "Second")] });
     assert.deepEqual(page.marks(), [["Second", null]]);
@@ -361,21 +538,32 @@ async function test() {
     await page.send("Taken");
     await page.send("Refused", { status: 409 });
     page.press("On its way");
+    const mark = page.state.outbox.find(copy => copy.text === "On its way").mark;
     page.press("Waits behind it");
     assert.equal(page.waits(), 1);
 
+    // A tab saved by the previous page used the whole receipt for its line.
+    const saved = "parlor-room:outbox:example";
+    const copies = JSON.parse(storage.get(saved));
+    copies.find(copy => copy.text === "Refused").line = "Not sent. Tap to try again";
+    storage.set(saved, JSON.stringify(copies));
+
     const reloaded = openPage(storage);
     reloaded.snapshot({ events, delivery: "pending" });
-    assert.deepEqual(reloaded.marks(), [["Before", null], ["Taken", "Sent"], ["Refused", "Not sent"], ["On its way", "Not sure"],
-      ["Waits behind it", "Not sent"]]);
+    assert.deepEqual(reloaded.marks(), [["Before", null], ["Refused", "Not sent"], ["On its way", "Not sure"],
+      ["Waits behind it", "Not sent"], ["Taken", "Sent"]]);
+    assert.equal(reloaded.lines().filter(line => /Check options/.test(line)).length, 3);
     assert.equal(reloaded.waits(), 0);
     reloaded.snapshot({ events: [...events, said("u1", "Taken"), said("u2", "On its way")] });
-    assert.deepEqual(reloaded.marks(), [["Before", null], ["Taken", "Received"], ["On its way", "Received"], ["Refused", "Not sent"],
-      ["Waits behind it", "Not sent"]]);
+    assert.deepEqual(reloaded.marks(), [["Before", null], ["Taken", "Received"], ["Refused", "Not sent"],
+      ["On its way", "Not sure"], ["Waits behind it", "Not sent"], ["On its way", null]]);
+    reloaded.snapshot({ sent_as: { u2: mark } });
+    assert.deepEqual(reloaded.marks(), [["Before", null], ["Taken", "Received"], ["Refused", "Not sent"],
+      ["On its way", "Received"], ["Waits behind it", "Not sent"]]);
 
     const again = openPage(storage);
     again.snapshot({ events: [...events, said("u1", "Taken"), said("u2", "On its way")] });
-    assert.deepEqual(again.marks().slice(1), [["Taken", null], ["On its way", null], ["Refused", "Not sent"], ["Waits behind it", "Not sent"]]);
+    assert.deepEqual(again.marks().slice(1), [["Taken", null], ["Refused", "Not sent"], ["On its way", null], ["Waits behind it", "Not sent"]]);
     const elsewhere = openPage(storage);
     elsewhere.snapshot({ events: [said("n1", "Another conversation")] });
     assert.deepEqual(elsewhere.marks(), [["Another conversation", null]]);
@@ -384,8 +572,8 @@ async function test() {
 
   const { env } = openPage();
   const draw = item => env.eventRows([item])[0];
-  for (const [delivery, word, line] of [["sent", "Sent"], ["delivered", "Received"], ["unsent", "Not sent", "Not sent. Tap"],
-    ["unsure", "Not sure", "Not sure. Look"]]) {
+  for (const [delivery, word, line] of [["sent", "Sent"], ["delivered", "Received"], ["unsent", "Not sent", "Not sent. Check options"],
+    ["unsure", "Not sure", UNSURE]]) {
     const row = draw({ ...said("u1", "Text"), delivery, line, again() {} });
     const [receipt] = withClass(row, "receipt");
     assert.equal(receipt.tag, "span");

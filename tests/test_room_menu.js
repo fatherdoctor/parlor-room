@@ -1,89 +1,28 @@
-// Run with Playwright and Chromium. Set CHROMIUM_PATH to use a system browser.
+// Run with playwright and Chromium: the checks on GitHub look for the first word. Set CHROMIUM_PATH to use a system browser.
 // The menu of a face, and adding an agent again on an older server (tests/test_rooms_page.js has the rest). The test plays the four routes, and no request leaves it. At the end: the
 // faces in the head after a touch, and the edges of a one-to-one chat and the drawer on a phone.
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const { test } = require("node:test");
-const { chromium } = require("playwright");
-const { serveApp } = require("./web_source.js");
-
-const origin = "http://localhost";
-const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/room_snapshot.json"), "utf8"));
-const desk = { id: "desk", label: "Desk", kind: "room", form: "group", room_kind: "local" };
-const chat = { id: "demo", label: "Demo chat", provider: "claude", kind: "session", send: true, approvals: false };
-const [reviewer, planner] = fixture.members;
-const members = [{ ...reviewer, running: true, session: "demo" }, { ...planner, running: false, muted: false, session: null }];
-const quiet = { ...fixture, turn: null, mute: { members: [] }, removed: [], offers: ["nudge", "mute", "remove", "add"], members };
-
-async function withRoom(run, { snapshot = quiet, answer = () => ({ json: { ok: true } }), viewport = { width: 1280, height: 720 },
-  touch = false } = {}) {
-  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
-  try {
-    const page = await browser.newPage({ viewport, isMobile: touch, hasTouch: touch });
-    const errors = [];
-    page.on("pageerror", error => errors.push(error.message));
-    await page.addInitScript(() => {
-      window.EventSource = class extends EventTarget {
-        constructor(url) {
-          super();
-          this.url = url;
-          window.testStream = this;
-        }
-
-        close() {}
-      };
-    });
-    const acts = [];
-    await page.route(`${origin}/**`, route => {
-      const { pathname } = new URL(route.request().url());
-      if (pathname === "/api/sessions") {
-        return route.fulfill({ json: { site: { name: "Example site" }, sessions: [desk, chat] } });
-      }
-      if (/^\/api\/room\/(nudge|mute|remove|add)$/.test(pathname)) {
-        const act = [pathname.slice(10), route.request().postDataJSON()];
-        acts.push(act);
-        return route.fulfill(answer(...act));
-      }
-      return serveApp(route, pathname);
-    });
-    await page.goto(`${origin}/#s=desk`);
-    await page.waitForFunction(() => window.testStream && document.documentElement.dataset.look);
-    const emit = data => page.evaluate(value => window.testStream.dispatchEvent(
-      new MessageEvent("snapshot", { data: JSON.stringify(value) })), data);
-    await emit(snapshot);
-    await page.locator('.feed [data-seq="415"]').waitFor({ state: "attached" });
-    const menu = page.locator("dialog.member-menu[open]");
-    await run({
-      page, emit, acts, menu, items: () => menu.locator("[role=menuitem]").allTextContents(),
-      choose: name => menu.getByRole("menuitem", { name, exact: true }).click(),
-      says: words => menu.locator("[role=status]", { hasText: words }).waitFor(),
-      focused: () => page.evaluate(() => document.activeElement.textContent || document.activeElement.getAttribute("aria-label")),
-    });
-    assert.deepEqual(errors, []);
-  } finally {
-    await browser.close();
-  }
-}
+const { desk, chat, members, quiet, withRoom, planner } = require("./room_menu_page.js");
 
 test("a face in the head, in the list and at a message opens the same menu; the person's own opens the dialog for the name and icon", async () => {
   await withRoom(async ({ page, menu, items }) => {
-    const all = ["Open session", "Nudge", "Mute", "Remove from room"];
+    const all = ["Open chat", "Nudge", "Mute", "Remove from room"];
     for (const face of ['.room-side .member[data-color]:not([data-role]) button.name', '.message[data-seq="414"] .face',
       '.message[data-seq="414"] button.name']) {
       await page.locator(face).first().click();
       await menu.waitFor();
       assert.deepEqual(await items(), all, face);
-      assert.match(await menu.locator(".member").innerText(), /Reviewer\s*, busy\s+Demo chat\s+@claude-a · Claude agent/);
+      assert.match(await menu.locator(".member").innerText(), /Reviewer\s*, busy\s+Demo chat\s+@claude-a · Agent/);
       await page.keyboard.press("Escape");
       await menu.waitFor({ state: "detached" });
     }
     await page.locator('.room-side .member[data-color]:not([data-role]) button.name').nth(1).click();
     assert.deepEqual(await items(), all.slice(1), "no chat of its own in the list");
     await page.keyboard.press("Escape");
-    // On a wide page the person's own message has no face. On a phone it has one, and the member list is behind a button.
+    // The person's first message in a group shows their face on both layouts.
     const own = '.message[data-role="operator"] .face';
-    assert.equal(await page.locator(own).isVisible(), false);
+    assert.equal(await page.locator(own).isVisible(), true);
     for (const [width, person] of [[1280, '.room-side .member[data-role="operator"] button.name'], [390, own]]) {
       await page.setViewportSize({ width, height: 720 });
       await page.locator(person).click();
@@ -105,16 +44,159 @@ test("an entry stands in the menu only when the server offers it; with none the 
       await page.locator('.room-side .member[data-color]:not([data-role]) button.name').nth(1).click();
       await menu.waitFor();
       assert.deepEqual(await items(), expected);
-      assert.match(await menu.innerText(), /^Planner\s+@planner-b · Codex agent\s*$/m);
+      assert.match(await menu.innerText(), /^Planner\s+@planner-b · Agent\s*$/m);
       assert.equal(await menu.locator("[role=menu]").count(), expected.length ? 1 : 0);
       await page.keyboard.press("Escape");
       await menu.waitFor({ state: "detached" });
       assert.equal(await page.locator('.room-side .member[data-color]:not([data-role]) button.name').nth(1).evaluate(node => node === document.activeElement), true);
     }
     await page.locator('.room-side .member[data-color]:not([data-role]) button.name').first().click();
-    assert.deepEqual(await items(), ["Open session"], "it needs only the chat");
+    assert.deepEqual(await items(), ["Open chat"], "it needs only the chat");
   });
 });
+
+for (const width of [360, 1280]) {
+  test(`at ${width} px a member of the other site differs from its local twin in the list, the faces, the picker and the menu`, async () => {
+    const local = { ...members[1], id: "rivet", handle: "rivet", handles: ["rivet"], label: "Rivet", list_name: "Rivet",
+      profile: { name: "Rivet", look: "teal", face: null } };
+    const outside = { ...local, id: "out.3b7a0e94d1c5", site: "outside" };
+    const exchange = { partner: { site: "5c0e8a7b6d4f3e21", slug: "north", label: "North desk" } };
+    const phone = width < 800;
+    await withRoom(async ({ page, menu, items }) => {
+      const marked = /External.*North desk/;
+      if (phone) {
+        const faces = page.locator(".face-row button");
+        for (const name of ["title", "aria-label"]) {
+          assert.doesNotMatch(await faces.nth(0).getAttribute(name), marked);
+          assert.match(await faces.nth(1).getAttribute(name), marked);
+        }
+        await page.locator("#open-menu").tap();
+        await page.getByRole("menuitem", { name: "Members" }).tap();
+      }
+      const rows = page.locator(`${phone ? ".room-dialog" : ".room-side"} .member:not([data-role])`);
+      await rows.nth(1).waitFor();
+      assert.doesNotMatch(await rows.nth(0).innerText(), marked);
+      assert.equal(await rows.nth(0).locator(".site-mark").count(), 0);
+      assert.match(await rows.nth(1).locator(".site-mark").getAttribute("aria-label"), marked);
+      assert.ok(await rows.nth(1).evaluate(node => node.scrollWidth <= node.clientWidth), "the mark fits in the row");
+
+      for (const [index, expected] of [[0, ["Nudge", "Mute", "Name and icon", "Remove from room"]], [1, []]]) {
+        await rows.nth(index).locator("button.name").click();
+        await menu.waitFor();
+        assert.deepEqual(await items(), expected);
+        const words = await menu.locator(".site-mark").evaluateAll(nodes => nodes.map(node => node.getAttribute("aria-label")));
+        assert.deepEqual(words.map(word => marked.test(word)), index === 1 ? [true] : []);
+        assert.equal(await menu.locator("[role=menu]").count(), index === 1 ? 0 : 1, "no empty list");
+        await page.keyboard.press("Escape");
+        await menu.waitFor({ state: "detached" });
+      }
+      if (phone) await page.keyboard.press("Escape");
+
+      await page.locator(".room .composer textarea").focus();
+      await page.keyboard.type("@rive");
+      const choice = page.locator(".picker [role=option]");
+      await choice.first().waitFor();
+      assert.equal(await choice.count(), 1);
+      assert.doesNotMatch(await choice.innerText(), marked);
+      assert.equal(await choice.locator(".site-mark").count(), 0);
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => document.querySelector(".room .composer textarea").value === "@rivet ");
+    }, { snapshot: { ...quiet, room: { ...quiet.room, kind: "shared" }, exchange, members: [local, outside] },
+      viewport: { width, height: 740 }, touch: phone });
+  });
+}
+
+// What the globe of one place shows: its words, its place after the name and in the row, its size beside the letters, and
+// its contrast on the ground that lies under it.
+const globeOf = mark => mark.evaluate(node => {
+  const luminance = color => {
+    const context = document.createElement("canvas").getContext("2d");
+    context.fillStyle = color;
+    context.fillRect(0, 0, 1, 1);
+    const [red, green, blue] = [...context.getImageData(0, 0, 1, 1).data].map(value => value / 255)
+      .map(part => part <= .04045 ? part / 12.92 : ((part + .055) / 1.055) ** 2.4);
+    return .2126 * red + .7152 * green + .0722 * blue;
+  };
+  let ground = node;
+  while (/^(transparent|rgba\(.*, 0\))$/.test(getComputedStyle(ground).backgroundColor)) ground = ground.parentElement;
+  const [low, high] = [getComputedStyle(node).color, getComputedStyle(ground).backgroundColor].map(luminance).sort((a, b) => a - b);
+  const box = node.getBoundingClientRect(), row = node.closest(".body, .member").getBoundingClientRect();
+  const name = node.parentElement.querySelector("bdi").getBoundingClientRect();
+  return { role: node.getAttribute("role"), words: [node.title, node.getAttribute("aria-label")],
+    contrast: (high + .05) / (low + .05), gap: box.left - name.right,
+    size: box.height / parseFloat(getComputedStyle(node).fontSize),
+    inside: box.width > 0 && box.left >= row.left && box.right <= row.right && box.right <= innerWidth };
+});
+
+for (const width of [360, 390, 1400]) {
+  for (const colorScheme of ["light", "dark"]) {
+    test(`at ${width} px, ${colorScheme}, the globe marks only a member of the other site, in a message, the list and the menu`, async () => {
+      const phone = width < 800, words = "External, North desk";
+      const named = (id, name, site, extra = {}) => ({ ...members[1], id, site, provider: "claude", handle: "rivet", handles: ["rivet"], label: name, list_name: name, profile: { name, look: "teal", face: "fox" }, ...extra });
+      const human = { role: "operator", handle: null, handles: [], provider: null };
+      const people = [named("rivet", "Rivet", "local"), named("out.3b7a0e94d1c5", "Rivet", "outside"), named("out.5d2e9a41c07b", "m".repeat(100), "outside", { provider: "codex" }),
+        named("kite", "Kite \u{1f310}", "local"), named("moss", "Moss", "local", human), named("out.9a4c2e18b7d0", "Scout", "outside", human)];
+      const messages = [...quiet.messages, ...people.map(({ id, role }, index) => ({ id: String(416 + index).padStart(32, "0"), seq: 416 + index,
+        kind: "message", role: role === "operator" ? "user" : "assistant", text: "Done.", timestamp: 1797725000 + index, sender_id: id, mentions: [] }))];
+      const partner = { site: "5c0e8a7b6d4f3e21", slug: "north", label: "North desk" };
+      const snapshot = { ...quiet, room: { ...quiet.room, kind: "shared" }, exchange: { partner }, members: people, messages };
+      await withRoom(async ({ page, emit, menu, items }) => {
+        assert.equal(await page.evaluate(() => document.documentElement.dataset.scheme), colorScheme);
+        const check = async (scope, { site }, where) => {
+          const outside = site === "outside", mark = scope.locator(".site-mark");
+          assert.equal(await mark.count(), outside ? 1 : 0, where);
+          assert.doesNotMatch(await scope.innerText(), /External|Claude agent|Codex agent/, `${where}: no old wording`);
+          if (!outside) return;
+          const globe = await globeOf(mark);
+          assert.deepEqual([globe.role, ...globe.words], ["img", words, words], where);
+          assert.ok(globe.inside && globe.gap >= 0 && globe.gap < 10 && globe.size > .6 && globe.size < 1.1 && globe.contrast >= 3, `${where}: ${JSON.stringify(globe)}`);
+        };
+        const still = selector => page.locator(selector).evaluate(node => node.scrollWidth <= node.clientWidth).then(ok => assert.ok(ok, `${selector} does not scroll sideways`));
+        const second = async (place, small, labels, line, where) => assert.deepEqual([await place.locator(small).count(), await place.locator(".site-label").count(),
+          await place.locator(`${small} bdi.site-label`).allTextContents(), await place.locator(small).textContent()], [1, labels.length, labels, line], where);
+
+        for (const [index, person] of people.entries()) await check(page.locator(`.message[data-seq="${416 + index}"]`), person, `message ${index}`);
+        await still(".room > .feed");
+        const message = page.locator('.message[data-seq="417"]');
+        const facts = ["North desk", "Information only", "Origin verified", "Agent"].map(fact => message.getByText(fact, { exact: true }));
+        for (const fact of facts) assert.equal(await fact.isVisible(), false);
+        await message.getByText("Rivet", { exact: true }).click();
+        for (const fact of facts) assert.equal(await fact.isVisible(), true);
+        assert.doesNotMatch(await message.innerText(), /Claude agent|Codex agent/);
+
+        if (phone) {
+          await page.locator("#open-menu").tap();
+          await page.getByRole("menuitem", { name: "Members" }).tap();
+        }
+        const list = phone ? ".room-dialog" : ".room-side", rows = page.locator(`${list} .member:not([data-role])`);
+        await rows.nth(people.length - 1).waitFor();
+        await still(list);
+        assert.equal(await page.locator(list).getByRole("button", { name: words }).count(), 3, "a screen reader hears it with the name");
+        for (const [index, person] of people.entries()) {
+          const outside = person.site === "outside", labels = outside ? ["North desk"] : [], row = rows.nth(index);
+          const line = `${person.role === "operator" ? "Person" : "Agent"}${outside ? " · North desk" : ""}`;
+          await check(row, person, `list ${index}`);
+          await second(row, "small", labels, line, `list ${index}`);
+          await row.locator("button.name").click();
+          await menu.waitFor();
+          await check(menu.locator(".member"), person, `menu ${index}`);
+          await second(menu, ".member > small", labels, `${person.handle ? `@${person.handle} · ` : ""}${line}`, `menu ${index}`);
+          await still("dialog.member-menu[open]");
+          if (labels.length) assert.deepEqual(await items(), [], "no local action");
+          await page.keyboard.press("Escape");
+          await menu.waitFor({ state: "detached" });
+        }
+        const long = `North desk ${"n".repeat(80)}`;
+        await emit({ ...snapshot, automation: { ...quiet.automation, asleep: [people[1].id, people[2].id] }, exchange: { partner: { ...partner, label: long } },
+          members: people.map((member, index) => index === 1 ? { ...member, list_name: "Rivet desk" } : member) });
+        await rows.nth(1).locator("small bdi.site-label", { hasText: "nnnn" }).waitFor();
+        assert.deepEqual([await rows.nth(1).locator("small").textContent(), await rows.nth(2).locator("small").textContent()],
+          ["Rivet desk", "Agent"].map(head => `${head} · asleep: its owner has to turn its wake on · ${long}`));
+        await still(list);
+      }, { snapshot, viewport: { width, height: 800 }, touch: phone, colorScheme });
+    });
+  }
+}
 
 test("the menu works by keyboard, and Escape gives the focus back to the face", async () => {
   await withRoom(async ({ page, menu, focused }) => {
@@ -122,7 +204,7 @@ test("the menu works by keyboard, and Escape gives the focus back to the face", 
     await face.focus();
     await page.keyboard.press("Enter");
     await menu.waitFor();
-    assert.equal(await focused(), "Open session");
+    assert.equal(await focused(), "Open chat");
     await page.keyboard.press("ArrowDown");
     assert.equal(await focused(), "Nudge");
     await page.keyboard.press("ArrowUp");
@@ -159,10 +241,10 @@ test("wide member menu anchors to its opener and the question is centered", asyn
   });
 });
 
-test("Open session shows the agent's own chat", async () => {
+test("Open chat shows the agent's own chat", async () => {
   await withRoom(async ({ page, choose }) => {
     await page.locator('.room-side .member[data-color]:not([data-role]) button.name').first().click();
-    await choose("Open session");
+    await choose("Open chat");
     await page.waitForFunction(() => window.testStream.url.startsWith("/api/events"));
     assert.equal(new URL(page.url()).hash, "#s=demo");
     assert.equal(await page.locator(".room, .member-menu").count(), 0);
@@ -195,7 +277,7 @@ test("a refusal of the endpoint after the nudge shows in the open menu", async (
     await choose("Nudge");
     await says("Asked to look.");
     await emit(refused("unavailable"));
-    await says("It cannot be woken now. Look at its session.");
+    await says("It cannot be woken now. Look at its chat.");
     await emit(refused("off"));
     await says("Its wakes are switched off.");
     // The next look reached it.
@@ -222,7 +304,7 @@ test("Remove asks once, and only the second press removes", async () => {
   await withRoom(async ({ page, menu, acts, choose, focused }) => {
     await page.locator('.room-side .member[data-color]:not([data-role]) button.name').nth(1).click();
     await choose("Remove from room");
-    await menu.getByText("Remove Planner from this room? Its session goes on.").waitFor();
+    await menu.getByText("Remove Planner from this room? Its chat goes on.").waitFor();
     assert.equal(await focused(), "Cancel");
     await menu.getByRole("button", { name: "Cancel" }).click();
     assert.equal(acts.length, 0);
@@ -468,7 +550,14 @@ for (const [width, height] of [[844, 390], [667, 375]]) {
       const { page } = room;
       const cdp = await page.context().newCDPSession(page);
       await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 0, left: 44, bottom: 34, right: 44 } });
+      assert.equal(await page.locator(".room-side").isVisible(), false);
+      await page.locator(".face-row button").first().click();
+      const sheet = await room.menu.boundingBox();
+      assert.ok(sheet && sheet.x === 0 && sheet.width === width && Math.abs(sheet.y + sheet.height - height) <= 1);
+      await page.keyboard.press("Escape");
+      await room.menu.waitFor({ state: "detached" });
       await openChat(room);
+      const draft = await page.locator("#message").inputValue();
       const free = async selector => {
         for (const { left, right, bottom } of await edges(page, selector)) {
           assert.ok(Math.min(left, right) >= 43.5 && bottom >= 33.5, `${selector}: ${[left, right, bottom]}`);
@@ -480,13 +569,17 @@ for (const [width, height] of [[844, 390], [667, 375]]) {
           "the browser gives the safe areas");
         await free(HEAD);
         await free(ROW);
-        // Up to 44rem the chats are in the drawer, else in the rail beside the chat.
-        if (width > 704) await free(".rail button");
-        else {
-          await page.locator("#open-sessions").click();
-          await free(DRAWER);
-          await page.locator(".drawer-header button").click();
+        assert.equal(await page.locator(".rail").isVisible(), false);
+        await page.locator("#open-sessions").click();
+        await free(DRAWER);
+        if (!full) {
+          for (const viewport of [{ width: height, height: width }, { width, height }]) {
+            await page.setViewportSize(viewport);
+            assert.equal(await page.locator("#session-drawer").isVisible(), true);
+            assert.equal(await page.locator("#message").inputValue(), draft);
+          }
         }
+        await page.locator(".drawer-header button").click();
       }
     }, { viewport: { width, height }, touch: true });
   });

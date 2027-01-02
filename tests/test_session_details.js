@@ -1,8 +1,9 @@
 // The session details model behind the row of facts under the message box, the line of a phone and the Connection
-// details dialog, the menu, and the room view that draws the quiet row under the message bar. One test measures the
-// page and runs only with Playwright and Chromium (CHROMIUM_PATH names a system browser).
+// details dialog. The tests that measure the page run only with Playwright and Chromium (CHROMIUM_PATH names a
+// system browser), and a computer without them skips only those. The checks of the page modules, of the small DOM and
+// of the room view moved, unchanged, to tests/test_session_details_more.js; that file takes `load` and `full` from
+// here, so that each file stays at most 600 working lines.
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
 const { pathToFileURL } = require("node:url");
@@ -16,6 +17,11 @@ const full = {
 const providers = ["claude", "codex", "gemini"];
 const chipKeys = chips => chips.map(chip => chip.key);
 
+// `load` and `full` are shared with tests/test_session_details_more.js, which takes them from here. The checks below
+// run only when this file is started itself, so that file starts no test of this one.
+module.exports = { full, load };
+
+if (require.main === module) {
 test("every provider gets the same chips in the same order when it gives the same details", async () => {
   const { contextChips } = await load();
   const layouts = providers.map(provider => contextChips(
@@ -68,6 +74,11 @@ test("the permission modes have words, and an unknown one stays as it is", async
     const chips = contextChips({ id: "s", label: "S", send: true }, { context: { permission_mode: mode } });
     assert.equal(chips.find(chip => chip.key === "permission_mode").value, word);
   }
+  // A user can give a Codex profile each of these names.
+  for (const [mode, word] of [["default", "default"], ["plan", "plan"], [":read-only", "Read only"]]) {
+    const chips = contextChips({ id: "s", label: "S", provider: "codex" }, { context: { permission_mode: mode } });
+    assert.equal(chips.find(chip => chip.key === "permission_mode").value, word);
+  }
 });
 
 test("the line for a phone is short and holds only what the session gives", async () => {
@@ -83,7 +94,7 @@ test("the line for a phone is short and holds only what the session gives", asyn
   }
 });
 
-// The rest of this file needs no browser, so a computer without Playwright skips only this test.
+// A test that measures the page needs Chromium, so a computer without Playwright skips only those.
 function chromiumOrNull() {
   try {
     return require("playwright").chromium;
@@ -186,7 +197,7 @@ async function openWithOffers(browser, view, offers) {
   await page.route(`${origin}/**`, route => {
     const file = new URL(route.request().url()).pathname;
     if (file !== "/api/sessions") return serveApp(route, file);
-    return route.fulfill({ json: { sessions: [{ id: "demo", label: "Demo", provider: "codex", send: true }] } });
+    return route.fulfill({ json: { sessions: [{ id: "demo", label: "Demo", provider: "claude", send: true }] } });
   });
   await page.goto(origin);
   await page.waitForFunction(() => window.testStream);
@@ -212,8 +223,8 @@ const ABOUT = "Asks before each change of a file, each command and each address 
 const OFFERS = {
   model: { id: "m", choices: [{ id: "example-1", label: "Example 1" }, { id: "example-2", label: "<b>Example 2</b>" }] },
   permission_mode: { id: "p", choices: [
-    { id: "default", label: "Asks first", full_access: false, description: ABOUT },
-    { id: "plan", label: "Plan", full_access: false },
+    { id: "default", label: "Asks first", full_access: false, wider: false, description: ABOUT },
+    { id: "plan", label: "Plan", full_access: false, wider: false },
     { id: "open", label: "Everything", full_access: true }] },
 };
 
@@ -238,6 +249,7 @@ test("on a phone a value with an offer has its choices in Connection details, an
       await details.getByText("Now: example-2").waitFor();
       assert.equal(await value.evaluate(node => node === document.activeElement), true);
       await details.getByRole("button", { name: /^Permissions: / }).click();
+      assert.deepEqual(await details.locator(".live-setting-options small").allTextContents(), ["May give broader access."]);
       await details.getByRole("button", { name: "Everything" }).click();
       await details.getByText("Full access:").waitFor();
       await page.keyboard.press("Escape");
@@ -302,8 +314,8 @@ for (const [name, view, row] of [
         await list.waitFor({ state: "detached" });
 
         await open("permission_mode", 300);
-        assert.deepEqual(await rows.locator("small").allTextContents(), [ABOUT], "all of the words for a screen reader");
-        assert.ok(await rows.locator("small").evaluate(node => node.offsetHeight > 24 && node.scrollHeight <= node.clientHeight
+        assert.deepEqual(await rows.locator("small").allTextContents(), [ABOUT, "May give broader access."], "all of the words for a screen reader");
+        assert.ok(await rows.locator("small").first().evaluate(node => node.offsetHeight > 24 && node.scrollHeight <= node.clientHeight
           && node.scrollWidth <= node.clientWidth && getComputedStyle(node).textOverflow === "clip"), "it wraps, and nothing is cut");
         if (view.hasTouch) await page.touchscreen.tap(400, 300);
         else await page.mouse.click(400, 300);
@@ -324,6 +336,13 @@ for (const [name, view, row] of [
         await emit({ context, status: "Working" });
         assert.equal(await rows.nth(2).getAttribute("aria-disabled"), "true");
         await list.getByText("Wait until the agent finishes.").waitFor();
+        const [first, second, third] = OFFERS.permission_mode.choices;
+        await emit({ setting_offers: { permission_mode: { id: "own", choices: [first, second,
+          { ...third, warning: "It is not known here." }] } } });
+        await rows.nth(2).click();
+        assert.match(await question.textContent(), /Change the permissions\?.*It is not known here\. May give broader access\./);
+        assert.doesNotMatch(await question.textContent(), /everything without asking|Give /);
+        await page.keyboard.press("Escape");
         await emit();
         await rows.nth(2).click();
         await question.getByRole("button", { name: "Give full access" }).click();
@@ -402,369 +421,17 @@ test("the list stays at its label when the keyboard closes or the page changes i
     }
   });
 
-test("the details dialog lists the same provider details as the chips", async () => {
+test("the details dialog names the chat and lists the same details as the chips", async () => {
   const { detailRows } = await load();
   const rows = detailRows({ id: "s", label: "Chat A", provider: "codex", send: false, approvals: false },
     { connection: "connected", context: { branch: "main", model: "m1" } }, "Connected");
   assert.deepEqual(rows, [
-    ["Chat", "Chat A"], ["Provider", "codex"], ["Status", "Connected"], ["Messages", "From the terminal only"],
+    ["Chat", "Chat A"], ["Status", "Connected"], ["Messages", "From the terminal only"],
     ["Approvals", "In the terminal"], ["Branch", "main"], ["Model", "m1"],
   ]);
-  assert.equal(detailRows({ id: "s", label: "B", send: true, approvals: true }, {}, "Ready")[1][1], "Unknown");
-});
-
-const page = name => import(pathToFileURL(path.join(__dirname, "../parlor_room/web", name)).href);
-
-test("a slot shows its components by order, and refuses a wrong name, a repeat and a non-component", async () => {
-  const { provide, useSlot } = await page("core/slots.js");
-  const [first, second, third] = [() => null, () => null, () => null];
-  assert.deepEqual(useSlot("menu:session"), []);
-  provide("menu:session", { id: "late", order: 20, component: third });
-  provide("menu:session", { id: "b", order: 10, component: second });
-  provide("menu:session", { id: "a", order: 10, component: first });
-  assert.deepEqual(useSlot("menu:session"), [first, second, third]);
-  assert.equal(useSlot("menu:session"), useSlot("menu:session"), "an unchanged slot answers with the same array");
-  assert.throws(() => provide("menu:session", { id: "a", order: 1, component: first }), /"a"/);
-  assert.throws(() => provide("menu:sesion", { id: "x", component: first }), /menu:sesion/);
-  assert.throws(() => useSlot("menu:sesion"), /menu:sesion/);
-  assert.throws(() => provide("menu:all", { id: "x", component: "text" }), TypeError);
-  assert.throws(() => provide("menu:all", { component: first }), TypeError);
-  assert.equal(useSlot("menu:session").length, 3);
-});
-
-test("the room module fills its slots, and what has no room draws nothing", async () => {
-  const { useSlot } = await page("core/slots.js");
-  (await page("room-feed/index.js")).init();
-  const filled = { "view:room": 1, "list-row:room": 1, "composer-extra:room": 1, "menu:room": 2, settings: 1, banner: 0 };
-  for (const [slot, count] of Object.entries(filled)) {
-    assert.equal(useSlot(slot).length, count, slot);
-    // The picker is built and needs a page to draw in: tests/test_room_mentions.js.
-    if (slot === "composer-extra:room") continue;
-    for (const component of useSlot(slot)) {
-      // The person's own icon needs a page as well: tests/test_room_menu.js.
-      if (component.name !== "PersonSetting") assert.equal(component({}), null, slot);
-    }
-  }
-});
-
-test("a refused request carries its status, word and wait; only a 422 brings its own message", async t => {
-  const { request } = await page("core/api.js");
-  const { fetch } = globalThis;
-  t.after(() => { globalThis.fetch = fetch; });
-  const answer = (status, json) => { globalThis.fetch = async () => ({ ok: false, status, json }); };
-  answer(429, async () => ({ error: "rate_limited", retry_after: 12 }));
-  await assert.rejects(request("/api/room/send", {}), { message: "Parlor Room request failed", status: 429,
-    error: "rate_limited", retry_after: 12 });
-  answer(422, async () => ({ error: "Use one line." }));
-  await assert.rejects(request("/api/send", {}), { message: "Use one line.", status: 422 });
-  answer(502, async () => { throw new SyntaxError("not JSON"); });
-  await assert.rejects(request("/api/sessions"), { message: "Parlor Room request failed", status: 502 });
-});
-
-// A small stand-in for the DOM: enough for the fact list to build its items.
-function fakeList() {
-  const node = tag => ({ tag, dataset: {}, children: [], attrs: {}, append(...items) { this.children.push(...items); },
-    setAttribute(name, value) { this.attrs[name] = value; } });
-  const list = node("ul");
-  list.hidden = true;
-  list.builds = 0;
-  list.ownerDocument = { createElement: node, createElementNS: (space, tag) => node(tag) };
-  list.replaceChildren = (...items) => { list.children = items; list.builds += 1; };
-  return list;
-}
-
-test("the fact list is rebuilt only when a fact changes, and hides with no session", async () => {
-  const { renderContextChips } = await load();
-  const list = fakeList();
-  const session = { id: "s", label: "S", send: true };
-  const state = { connection: "connected", context: { model: "m1" } };
-  renderContextChips(list, session, state);
-  assert.equal(list.hidden, false);
-  assert.equal(list.builds, 1);
-  const [model] = list.children;
-  assert.equal(model.title, "Model: m1");
-  // The row shows the value behind a small icon; the words of the label reach a screen reader alone, and the icon does not.
-  const [icon, ...words] = model.children;
-  assert.deepEqual([icon.tag, icon.attrs["aria-hidden"]], ["svg", "true"]);
-  assert.deepEqual(words.map(part => [part.className, part.textContent]),
-    [["chip-label visually-hidden", "Model"], ["chip-value", "m1"]]);
-
-  renderContextChips(list, session, { connection: "connected", context: { model: "m1" } });
-  assert.equal(list.builds, 1, "an unchanged snapshot keeps the same items");
-  renderContextChips(list, session, { connection: "connected", context: { model: "m2" } });
-  assert.equal(list.builds, 2);
-  renderContextChips(list, null, null);
-  assert.equal(list.hidden, true);
-  assert.deepEqual(list.children, []);
-});
-
-test("the row under the message box keeps the work of the project at the left and the session at the right", async () => {
-  const { renderContextChips } = await load();
-  const sides = context => {
-    const list = fakeList();
-    renderContextChips(list, { id: "s", label: "S", send: true }, { connection: "connected", context });
-    for (const { children: [icon], dataset } of list.children) {
-      assert.ok(icon.children[0].attrs.d, `${dataset.key} has an icon of its own`);
-    }
-    return list.children.map(item => [item.dataset.key, item.dataset.side]);
-  };
-  assert.deepEqual(sides(full), [
-    ["project", "start"], ["branch", "start"], ["model", "end"], ["effort", "end"], ["permission_mode", "end"],
+  assert.deepEqual(detailRows({ id: "s", label: "Kite", send: true, approvals: true }, {}, "Ready"), [
+    ["Chat", "Kite"], ["Status", "Ready"], ["Messages", "From this page"], ["Approvals", "On this page"],
   ]);
-  // A fact the provider does not give is left out, and each one that stays keeps its end of the row.
-  assert.deepEqual(sides({ model: "m1" }), [["model", "end"]]);
-  assert.deepEqual(sides({ project: "demo-project", effort: "high" }), [["project", "start"], ["effort", "end"]]);
-  assert.deepEqual(sides({}), []);
 });
-
-// A small DOM for the menu: the nodes, attributes and bubbling events that Preact and the menu use, and no layout.
-class PageNode {
-  constructor(localName, data) {
-    Object.assign(this, { localName, data, nodeType: localName ? 1 : 3, parentNode: null, childNodes: [], onclick: null });
-    this.attrs = new Map();
-    this.listeners = [];
-    // Preact writes a style object through the style of the node; the stand-in keeps both ways.
-    this.style = { setProperty(name, value) { this[name] = value; } };
-  }
-
-  get attributes() { return Array.from(this.attrs, ([name, value]) => ({ name, value })); }
-  getAttribute(name) { return this.attrs.get(name) ?? null; }
-  setAttribute(name, value) { this.attrs.set(name, String(value)); }
-  removeAttribute(name) { this.attrs.delete(name); }
-  get hidden() { return this.attrs.has("hidden"); }
-  set hidden(value) { if (value) this.attrs.set("hidden", ""); else this.attrs.delete("hidden"); }
-
-  get firstChild() { return this.childNodes[0] ?? null; }
-  get children() { return this.childNodes.filter(node => node.nodeType === 1); }
-  get nextSibling() {
-    const siblings = this.parentNode?.childNodes ?? [];
-    return siblings[siblings.indexOf(this) + 1] ?? null;
-  }
-  insertBefore(node, next) {
-    node.parentNode?.removeChild(node);
-    this.childNodes.splice(next ? this.childNodes.indexOf(next) : this.childNodes.length, 0, node);
-    node.parentNode = this;
-    return node;
-  }
-  appendChild(node) { return this.insertBefore(node, null); }
-  removeChild(node) {
-    this.childNodes.splice(this.childNodes.indexOf(node), 1);
-    node.parentNode = null;
-    return node;
-  }
-  replaceChildren(...nodes) {
-    for (const node of [...this.childNodes]) this.removeChild(node);
-    for (const node of nodes) this.appendChild(node);
-  }
-  get textContent() { return this.data ?? this.childNodes.map(node => node.textContent).join(""); }
-  set textContent(text) { this.replaceChildren(new PageNode(null, text)); }
-
-  all() { return this.childNodes.flatMap(node => [node, ...node.all()]); }
-  // Preact writes a class through the attribute or through `className`; both count here.
-  classes() { return [...(this.getAttribute("class") ?? "").split(" "), ...(typeof this.className === "string" ? this.className.split(" ") : [])]; }
-  matches(selector) {
-    return selector.startsWith(".") ? this.classes().includes(selector.slice(1)) : this.localName === selector;
-  }
-  closest(selector) { return this.matches(selector) ? this : this.parentNode?.closest(selector) ?? null; }
-  querySelector(selector) { return this.all().find(node => node.matches(selector)) ?? null; }
-  querySelectorAll(selector) { return this.all().filter(node => node.matches(selector)); }
-  append(...nodes) { for (const node of nodes) this.appendChild(node); }
-  // The form a field stands in, as the page gives it.
-  get form() { let node = this.parentNode; while (node && node.localName !== "form") node = node.parentNode; return node; }
-
-  addEventListener(type, fn) { this.listeners.push({ type, fn }); }
-  removeEventListener(type, fn) {
-    this.listeners = this.listeners.filter(item => item.type !== type || item.fn !== fn);
-  }
-  fire(type, detail = {}) {
-    const event = { ...detail, type, target: this, defaultPrevented: false,
-      preventDefault() { this.defaultPrevented = true; } };
-    for (let node = this; node; node = node.parentNode) {
-      for (const item of [...node.listeners]) if (item.type === type) item.fn.call(node, event);
-    }
-    return event;
-  }
-  focus() { globalThis.document.activeElement = this; }
-  // A redraw of the room can ask where a node stands; the stand-in has no layout, so every box is empty.
-  getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0 }; }
-  showModal() { this.open = true; }
 }
 
-// The body of the real index.html, so the menu meets the markup it takes over.
-function pageDocument() {
-  const markup = fs.readFileSync(path.join(__dirname, "../parlor_room/web/index.html"), "utf8")
-    .match(/<body>([\s\S]*)<\/body>/)[1];
-  const doc = new PageNode("#document");
-  let parent = doc;
-  for (const [, close, tag, attributes, text] of markup.matchAll(/<(\/?)([a-z0-9]+)([^>]*)>|([^<]+)/g)) {
-    if (text !== undefined) parent.appendChild(new PageNode(null, text));
-    else if (close) parent = parent.parentNode;
-    else {
-      parent = parent.appendChild(new PageNode(tag));
-      for (const [, name, value = ""] of attributes.matchAll(/([a-z-]+)(?:="([^"]*)")?/g)) parent.setAttribute(name, value);
-    }
-  }
-  doc.createElement = tag => new PageNode(tag);
-  doc.createElementNS = (space, tag) => new PageNode(tag);
-  doc.createTextNode = text => new PageNode(null, text);
-  doc.getElementById = id => doc.all().find(node => node.getAttribute("id") === id) ?? null;
-  return doc;
-}
-
-// Preact draws a change a moment after the event.
-async function until(check) {
-  for (let turn = 0; turn < 300 && !check(); turn++) await new Promise(resolve => setTimeout(resolve, 10));
-  assert.ok(check(), `never true: ${check}`);
-}
-
-// One page for the menu tests: a module, its slice and its slots exist once in a process.
-let startedMenu;
-const startMenu = () => startedMenu ??= (async () => {
-  const doc = globalThis.document = pageDocument();
-  const { createSlice } = await page("core/store.js");
-  createSlice("sessions", [
-    { id: "demo", label: "Demo session", provider: "codex", kind: "session", send: true, approvals: true },
-    { id: "table", label: "Demo table", kind: "room" },
-  ]);
-  createSlice("chats", { demo: { connection: "connected", status: "Connected", canSend: true, context: { model: "m1" } } });
-  const activeId = createSlice("activeId", null);
-  // The settings module starts before the menu and listens on two of its buttons.
-  const themePresses = [];
-  doc.getElementById("open-theme").addEventListener("click", event => themePresses.push(event));
-  (await page("menu/index.js")).init();
-  const panel = doc.getElementById("app-menu");
-  const toggle = doc.getElementById("open-menu");
-  const open = async () => {
-    toggle.fire("click");
-    await until(() => !panel.hidden);
-  };
-  return { doc, panel, toggle, open, activeId, themePresses };
-})();
-
-test("the menu opens on its first entry and closes on a choice, an outside click and Escape", async () => {
-  const { doc, panel, toggle, open, themePresses } = await startMenu();
-  const closed = () => until(() => panel.hidden && toggle.getAttribute("aria-expanded") === "false");
-  assert.equal(panel.hidden, true);
-  await open();
-  assert.equal(toggle.getAttribute("aria-expanded"), "true");
-  assert.equal(doc.activeElement?.getAttribute("id"), "open-text-size");
-  toggle.fire("click");
-  await closed();
-
-  await open();
-  panel.fire("click");
-  await new Promise(resolve => setTimeout(resolve, 20));
-  assert.equal(panel.hidden, false, "a click beside the entries keeps the menu open");
-  doc.getElementById("open-theme").fire("click");
-  assert.equal(themePresses.length, 1, "a listener added before the menu started still hears its button");
-  await closed();
-
-  await open();
-  doc.getElementById("history").fire("click");
-  await closed();
-
-  await open();
-  assert.equal(doc.getElementById("history").fire("keydown", { key: "Escape" }).defaultPrevented, true);
-  assert.equal(doc.activeElement?.getAttribute("id"), "open-menu");
-  await closed();
-  assert.equal(doc.getElementById("history").fire("keydown", { key: "Escape" }).defaultPrevented, false,
-    "with the menu closed, Escape is left to the shell");
-});
-
-test("Connection details lists the selected session, or only the status with none", async () => {
-  const { doc, panel, open, activeId } = await startMenu();
-  const rows = () => doc.getElementById("connection-details").all().filter(node => node.localName)
-    .map(node => [node.localName, node.textContent]);
-  activeId.update(() => null);
-  await open();
-  doc.getElementById("open-details").fire("click");
-  assert.deepEqual(rows(), [["dt", "Status"], ["dd", "Connecting…"]]);
-  assert.equal(doc.getElementById("details-dialog").open, true);
-  await until(() => panel.hidden);
-
-  activeId.update(() => "demo");
-  await open();
-  doc.getElementById("open-details").fire("click");
-  assert.deepEqual(rows(), [
-    ["dt", "Chat"], ["dd", "Demo session"], ["dt", "Provider"], ["dd", "codex"],
-    ["dt", "Status"], ["dd", "Ready for a message"], ["dt", "Messages"], ["dd", "From this page"],
-    ["dt", "Approvals"], ["dd", "On this page"], ["dt", "Model"], ["dd", "m1"],
-  ]);
-  await until(() => panel.hidden);
-});
-
-globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} }); // A wide page.
-globalThis.window ??= { matchMedia: globalThis.matchMedia }; // The message box asks the media query through `window`.
-globalThis.ResizeObserver ??= class { observe() {} disconnect() {} }; // The feed watches its size; the stand-in does nothing.
-
-// The room view is a page component, so this draws it in the small DOM above: the quiet row of facts stands under the
-// message box, where the view of the room puts it. Every name here is invented.
-test("the room view stands the quiet row of facts under the message box of the room", async t => {
-  const { useSlot } = await page("core/slots.js");
-  const { createSlice } = await page("core/store.js");
-  const { html, render } = await page("vendor/preact-htm.js");
-  // The room module filled its slots in the test above; if it did not yet, this fills them here.
-  if (!useSlot("view:room").length) (await page("room-feed/index.js")).init();
-  const [RoomView] = useSlot("view:room");
-  const { doc, activeId } = await startMenu();
-  doc.head ??= doc.createElement("head"); // The view asks for the pitch style when it opens.
-  activeId.update(() => "table");
-  const rooms = createSlice("rooms", {
-    table: {
-      room: { id: "table", label: "Demo table", kind: "local", form: "group", needs_mention: true },
-      messages: [], earlier: null, images: {},
-      policy: { preset: "mentions", paused: false, window: null, may_send: true, in_order: false },
-      members: [
-        { id: "agent-a", handle: "agent-a", label: "Agent A", kind: "live", provider: "claude",
-          profile: { name: "Reader", look: "teal" }, state: "active", paused: false, muted: false,
-          running: false, session: null },
-        { id: "agent-b", handle: "agent-b", label: "Agent B", kind: "runner", provider: "codex",
-          profile: null, state: "active", paused: false, muted: false, running: true, session: null },
-      ],
-      offers: ["nudge", "mute"],
-    },
-  });
-  // The next test opens the menu of a room the page does not know, so this leaves the page as it found it.
-  t.after(() => { activeId.update(() => null); rooms.update(() => ({})); });
-  const host = doc.createElement("div");
-  render(html`<${RoomView} />`, host);
-  const room = host.querySelector("main");
-  assert.ok(room, "the view draws the room");
-  const named = (tag, name) => room.children.find(node => node.localName === tag && node.classes().includes(name));
-  const box = named("form", "composer");
-  const row = named("ul", "room-facts");
-  assert.ok(named("div", "draft-place"), "the place of the bar stands under the feed");
-  assert.ok(box, "the message box stands under the feed");
-  assert.ok(row, "the quiet row of facts stands under the feed");
-  assert.ok(room.children.indexOf(box) < room.children.indexOf(row), "the row follows the box");
-  assert.ok(box.querySelector("textarea"), "the box holds the text field of the room");
-  assert.deepEqual(row.children.filter(node => node.localName === "li")
-    .map(item => [item.getAttribute("data-side"), item.textContent]),
-    [["start", "2 agents"], ["start", "wakes on a mention"]], "the facts the room's own data says");
-  assert.equal(row.querySelectorAll("svg").length, 2, "each fact has its icon");
-});
-
-test("a slot entry renders in the menu: menu:all always, menu:session and menu:room by the selected kind", async () => {
-  const { panel, open, activeId } = await startMenu();
-  const { provide } = await page("core/slots.js");
-  const { html } = await page("vendor/preact-htm.js");
-  const pressed = [];
-  const entry = label => () => html`<button type="button" role="menuitem" onClick=${() => pressed.push(label)}>${label}</button>`;
-  // Filled after the menu started, as the room modules do.
-  provide("menu:all", { id: "demo-all", component: entry("Everywhere") });
-  provide("menu:session", { id: "demo-session", order: 30, component: entry("Session entry") });
-  provide("menu:room", { id: "demo-room", order: 30, component: entry("Room entry") });
-  const own = ["Text size", "Theme", "Connection details"];
-  const labels = () => panel.all().filter(node => node.localName === "button").map(node => node.textContent);
-
-  activeId.update(() => "demo");
-  await open();
-  assert.deepEqual(labels(), [...own, "Session entry", "Everywhere"]);
-  panel.all().find(node => node.localName === "button" && node.textContent === "Everywhere").fire("click");
-  assert.deepEqual(pressed, ["Everywhere"]);
-  await until(() => panel.hidden);
-
-  activeId.update(() => "table");
-  await open();
-  assert.deepEqual(labels(), [...own, "Room entry", "Everywhere"]);
-});

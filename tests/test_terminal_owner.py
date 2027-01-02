@@ -54,6 +54,25 @@ class RegisteredGateTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 read_registration(link)
 
+    def test_owner_registration_accepts_every_mode_with_no_group_other_or_execute_bits(self):
+        # A mode passes when group and others get nothing and nobody has execute; the owner's own bits are free.
+        table = ((0o400, True), (0o600, True),
+                 (0o640, False), (0o644, False),
+                 (0o444, False), (0o500, False), (0o700, False), (0o666, False))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "registration.json"
+            for mode, accepted in table:
+                with self.subTest(mode=oct(mode)):
+                    # A read-only mode of before would refuse the write, so each case starts with no file.
+                    path.unlink(missing_ok=True)
+                    path.write_text(json.dumps({"provider": "claude"}))
+                    path.chmod(mode)
+                    if accepted:
+                        self.assertEqual(read_registration(path), {"provider": "claude"})
+                    else:
+                        with self.assertRaises(ValueError):
+                            read_registration(path)
+
     @patch("parlor_room.terminal_owner.foreground_in_pane", new=lambda *args: True)
     def test_gate_refuses_replaced_process_and_socket(self):
         with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as original:

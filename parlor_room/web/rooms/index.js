@@ -26,19 +26,29 @@ function forgetRoom(roomId) {
 
 // The open room can end on another device. Its stream ends then, and the list says it without the page's usual wait. A room
 // that left the list was deleted when its routes answer 410: a changed configuration can take one away too.
+// A refused cookie empties the list as well, and then nothing is asked. sessions/links.js counts each refusal in `person`,
+// in the same call but after the list is empty, so the count is compared when that call is over.
+const signOuts = state => state["ui.quickLinks"].person;
+
+function askIfDeleted({ id, label }) {
+  const before = signOuts(getState());
+  queueMicrotask(() => {
+    if (signOuts(getState()) !== before) return;
+    ask(`/api/room/summary?room=${encodeURIComponent(id)}`).catch(({ status }) => {
+      if (status === 410) change({ deleted: { name: label, unsent: forgetRoom(id) } });
+    });
+  });
+}
+
 function followOpenRoom() {
   let open = null;
   let asked = false;
   return ({ sessions = [], activeId, rooms = {} }) => {
     if (open && !sessions.some(({ id }) => id === open.id)) {
-      const { id, label } = open;
+      const gone = open;
       open = null;
-      if (deletedHere.has(id)) forgetRoom(id);
-      else if (sessions.length) {
-        ask(`/api/room/summary?room=${encodeURIComponent(id)}`).catch(({ status }) => {
-          if (status === 410) change({ deleted: { name: label, unsent: forgetRoom(id) } });
-        });
-      }
+      if (deletedHere.has(gone.id)) forgetRoom(gone.id);
+      else askIfDeleted(gone);
     }
     const entry = sessions.find(({ id }) => id === activeId);
     if (entry?.kind !== "room") {

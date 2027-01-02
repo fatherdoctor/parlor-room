@@ -30,9 +30,10 @@ again. When the work takes longer than 8 seconds, the line says that `!` started
 short turns. It starts Claude Code in the mode that asks; Antigravity uses the account's own mode, so with a mode that
 always proceeds the line says "asks: the command ran".
 
-**Codex** has no screen. The check starts an app-server with an empty home folder and no sign-in, and makes the calls
-that Parlor Room uses: `initialize`, `thread/start`, `thread/read`, `thread/queue/list`, and `turn/steer` for a turn that
-does not exist, which must be refused. No turn starts.
+**Codex** has no screen. The check starts an app-server with an empty home folder and no sign-in, and makes these calls
+of an app-server: `initialize`, `thread/start`, `thread/read`, `thread/queue/list`, and `turn/steer` for a turn that
+does not exist, which must be refused. Three of them, `initialize`, `thread/read` and `turn/steer`, are calls that
+Parlor Room uses; the other two only give the check a thread of its own and read that thread's queue. No turn starts.
 
 ## What each line means
 
@@ -52,6 +53,21 @@ A version is known when `probes/screens/NAME-VERSION.json` is there. `--record p
 of each step without colors, the cursor and the two readings. Addresses, the scratch folder and the rows below the title,
 which can name a plan or an account, are taken out. **Read the file before you publish it:** the check cannot know every
 name. The tests then read each recorded screen again after every change of Parlor Room.
+
+## The permission menus of Antigravity
+
+`probes/screens/agy-VERSION-menus.json` lists the permission menus of one version: for each menu its header, its
+question, its numbered rows in order with the Allow row and the Deny row named, its footer and the least columns, and
+for all of them the three signs that something was cut. `parlor_room/gemini_menu.py` reads a screen against this list
+and gives nothing for a screen that does not fit row by row. When `parlor-room permissions on` is set for the agent, the
+page shows the menu that was read, and the gate presses the number of the chosen row once.
+
+- **Where the helper finds it.** In `probes/screens/` of the checkout that the helper runs from. A package installed
+  without a checkout has no such folder. A list that is not found means no buttons: the question stays in the terminal.
+- **A new version has no list**, also when the screen check passes: the check and `--record` do not make one. Capture
+  the menus of that version by hand, with invented names, before you write its list.
+- **The raw captures** of version 1.5.30 are in `probes/screens/agy-1.5.30-menus/`. `tests/test_gemini_menu.py` reads
+  them. Keep them as they were captured.
 
 ## Run it after an update
 

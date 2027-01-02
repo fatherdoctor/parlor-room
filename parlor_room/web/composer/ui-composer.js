@@ -6,15 +6,18 @@ import {
   activityStatus, answerUpcalls, composer, conversationHistory, element, events, followSessions, message, notice, setNotice,
   textElement, upcalls,
 } from "../core/legacy-dom.js";
-import { followPictures, madeSmall, newPictureId, pickPictures, postPicture } from "../lib/pictures.js";
+import { followPictures } from "../lib/pictures.js";
 import { renderContextChips } from "../menu/session-details.js";
 import { renderEvents, renderSessionStatus } from "../messages/ui-messages.js";
 import {
-  PICTURE_ASIDE, PICTURE_LOST, QUEUED, UNREAD_BACK, UNREAD_FILES_GONE, UNREAD_PICTURES, addToOutbox, askFor,
-  pictureLine, picturesLost, pressedAgain, reconcileOutbox, saveOutbox, sendOnceMore, settle,
+  PICTURE_ASIDE, QUEUED, UNREAD_BACK, UNREAD_FILE, UNREAD_FILES_GONE, UNREAD_PICTURES, addToOutbox, askFor, attached,
+  picturesLost, NOT_REPEATED, reconcileOutbox, saveOutbox, sendOnceMore, settle,
 } from "../messages/ui-outbox.js";
 import { html, render } from "../vendor/preact-htm.js";
 import { ComposerBox } from "./box.js";
+import {
+  SEND_ANSWER_MS, addChosen, offersAdd, putAttached, signInEnded, waitingPictures,
+} from "./ui-composer-parts.js";
 
 // The selected entry and the per-session states, read from the store. sessions/ui-sessions.js owns and writes them.
 let active;
@@ -22,6 +25,8 @@ let states;
 followSessions((entry, chats) => {
   active = entry;
   states = chats;
+  // With no agent there is no box: the empty view stands alone. A page test can run without the element.
+  if (composer) composer.hidden = !active;
 });
 // A call into the module above this one (see core/legacy-dom.js). The name is bound through a pattern because the
 // function has one plain declaration, in the module that owns it.
@@ -35,28 +40,45 @@ const stopButton = { hidden: true, disabled: false };
 
 export let displayedRecovery;
 
-// A reconnect, a terminal that dropped out for a moment, or a new conversation all give the live view a new
-// generation. A draft typed before that waits for the operator: one press of Send adopts it, a reload is never needed.
+// When a generation changes, a shared entry lets the draft follow the same conversation.
+// If the draft is still stale, the first press of Send keeps it and the next press sends it.
 export const STALE_DRAFT = "The session changed after you typed this. Check the conversation, then press Send to keep the draft.";
 export const STALE_DRAFT_KEPT = "Draft kept for the conversation shown now. Press Send again to send it.";
 
 export function sendBlockReason(session, state, draft = "") {
-  if (!session || !state) return "Select a session.";
-  if (!session.send) return state.status && state.status !== "Connected" ? state.status : "Read-only session.";
+  if (!session || !state) return "Choose an agent.";
+  // Before `send`: an agent that is away has none either, and only a snapshot says which of the two it is.
   if (state.connection !== "connected") {
     if (state.connection === "connecting") return "Connecting…";
     if (state.connection === "stalled") return "No recent updates. Waiting for connection…";
+    if (state.connection === "limited") return "Too many windows are open. Close one to reconnect.";
     return "Connection lost. Reconnecting…";
   }
-  const hasDraft = Boolean(draft.trim() || state.draftPictures?.length);
-  if (hasDraft && state.draftGeneration !== state.generation) return STALE_DRAFT;
+  const status = state.status === "Terminal status is slow." || state.status === "Provider is slow."
+    ? `Waiting for ${session.label}…`
+    : state.status === "Provider unavailable" ? `${session.label} is unreachable`
+    : state.status;
+  if (!session.send) return status && status !== "Connected" ? status : "View-only agent.";
+  const hasDraft = Boolean(draft.trim() || state.draftPictures?.length || state.draftFile);
+  if (hasDraft && state.generation && state.draftGeneration !== state.generation) return STALE_DRAFT;
   // While a session takes one message at a time, the next one waits in the conversation (emptyOutbox).
-  if (!state.canSend && state.delivery !== "pending") {
-    if (state.status && state.status !== "Connected") return state.status;
+  // A draft of another conversation does not wait while none is shown.
+  if (!state.canSend && (state.delivery !== "pending"
+    || (hasDraft && !state.generation && state.draftGeneration !== state.generation))) {
+    if (status && status !== "Connected") return status;
     return !state.lastGeneration ? "Send from the terminal." : "Cannot send right now.";
   }
+  // The question never goes alone after a file that was refused, unless the person says so.
+  if (state.fileRefusal) return "The file was not added.";
   if (!hasDraft) {
     return "Type a message to send.";
+  }
+  if (state.draftFile) {
+    if (!state.files) return "This session takes no files now.";
+    if (state.draftFile.reading) return "Reading the file…";
+    if (!draft.trim()) return "Type a question about the file.";
+    // The server counts characters, not UTF-16 units, and a tab as four spaces (parlor_room/files.py, messages.py).
+    if ([...draft.replaceAll("\t", "    ")].length > 4800) return "With a file the question can have 4,800 characters.";
   }
   if (state.draftPictures?.length && !state.pictures) return "This session takes no pictures now.";
   if (state.draftPictures?.some(picture => !picture.file)) return "Preparing the picture…";
@@ -64,8 +86,9 @@ export function sendBlockReason(session, state, draft = "") {
 }
 
 export function hasPermissionPrompt(state) {
-  return (state.pendingCount ?? state.pending?.length ?? 0) > 0 ||
-    ["A question is open in the terminal.", "Respond to the dialog in the terminal."].includes(state.status);
+  return (state.pendingCount ?? state.pending?.length ?? 0) > 0
+    || /^Claude has a (?:question|plan) open\./.test(state.status ?? "")
+    || ["A question is open in the terminal.", "Respond to the dialog in the terminal."].includes(state.status);
 }
 
 // One console line each time the reason changes, so a report of a stuck Send names its cause.
@@ -78,9 +101,9 @@ function logBlockReason(session, state, reason) {
 
 // The phone never shows a button's title: a reason that stops a draft is written under the conversation.
 function visibleBlockReason(session, state, reason) {
-  if (!reason || !session?.send || !(message.value.trim() || state?.draftPictures?.length)) return "";
-  // It takes a moment, and the empty place of the picture shows it.
-  return reason === "Preparing the picture…" ? "" : reason;
+  if (!reason || !session?.send || !(message.value.trim() || state?.draftPictures?.length || state?.draftFile)) return "";
+  // The box of the picture or the file shows these itself.
+  return ["Preparing the picture…", "Reading the file…", "The file was not added."].includes(reason) ? "" : reason;
 }
 
 export function syncComposer() {
@@ -88,15 +111,19 @@ export function syncComposer() {
   const canSubmit = active?.send && (state.canSend || state.delivery === "pending") && state.connection === "connected";
   const reason = sendBlockReason(active, state, message.value);
   if (active) logBlockReason(active, state, reason);
+  // The words of parlor_room/link_health.py for an agent that is away. Its row has no `send` until it is back, also when
+  // it takes messages, so it is not called view-only.
+  const away = !active?.send && /^Reconnecting|did not come back/.test(state?.status ?? "");
   drawBox({
     text: message.value,
-    // Only a missing or read-only session locks the field. A field locked while connecting drops
+    // Only a missing, view-only or away agent locks the field. A field locked while connecting drops
     // focus, closes the phone keyboard and resets spell check; Send carries the block instead.
     disabled: !active?.send,
     reason,
     multiline: active?.multiline !== false,
-    placeholder: !active ? "Select a session" : !active.send ? "Read-only session" :
-      state.connection !== "connected" ? "Waiting for connection…" :
+    placeholder: !active ? "Choose an agent" :
+      state.connection !== "connected" || away ? "Waiting for connection…" :
+      !active.send ? "View-only agent" :
       canSubmit ? `Message ${active.label}` :
       !state.lastGeneration ? "Send from the terminal" : "Draft a message…",
   });
@@ -120,69 +147,8 @@ function drawBox(controls) {
   render(html`<${ComposerBox} viewId=${active?.id ?? ""} kind="session" onSubmit=${sendMessage} controls=${{
     ...controls, stop, onStop: stopTurn, onInput: editDraft, onRefusedLine: refuseLine, pictures: waitingPictures(),
   }} />`, boxRoot);
-}
-
-// --- The pictures of a draft ---
-
-const MAX_PICTURES = 4;
-
-// What the box shows of them: the "+" while the session takes pictures, and those that wait. They stay with the state of
-// their chat while another one is open, and go with it when the sign-in ends.
-function waitingPictures() {
-  const session = active;
-  const state = session && states.get(session.id);
-  if (!state) return null;
-  return {
-    offered: takesPictures(session, state), items: state.draftPictures ?? [], note: state.pictureNote ?? "",
-    onAdd: () => pickPictures({
-      accept: "image/*", multiple: true, take: files => addPictures(state, files), done: () => message.focus({ preventScroll: true }),
-    }),
-    onRemove: item => {
-      dropPicture(state, item);
-      state.pictureNote = "";
-      renderFooter();
-      message.focus({ preventScroll: true });
-    },
-  };
-}
-
-const takesPictures = (session, state) => session.send === true && state.pictures === true;
-
-function dropPicture(state, item) {
-  state.draftPictures = (state.draftPictures ?? []).filter(other => other !== item);
-  if (!state.draftPictures.length && !state.draft?.trim()) state.draftGeneration = null;
-}
-
-// `state` is the one of the chat that the person chose the files for: another chat can be open before they are ready.
-async function addPictures(state, files) {
-  const redraw = () => {
-    if (active && states.get(active.id) === state) renderFooter();
-  };
-  const waiting = state.draftPictures ?? [];
-  const free = MAX_PICTURES - waiting.length;
-  // Each has its place in the order at once, and no `file` until it is made small.
-  const added = files.slice(0, free).map(source => ({ source,
-    item: { clientId: newPictureId(), id: null, at: 0, file: null, width: 0, height: 0 } }));
-  if (!waiting.length && !state.draft?.trim()) {
-    state.draftGeneration = state.generation ?? state.lastGeneration;
-    state.feedback = null;
-  }
-  state.draftPictures = [...waiting, ...added.map(({ item }) => item)];
-  state.pictureNote = files.length > free ? "A message holds four pictures." : "";
-  redraw();
-  // One after the other: a phone has no memory for four large photos.
-  for (const { source, item } of added) {
-    if (!state.draftPictures.includes(item)) continue;
-    try {
-      Object.assign(item, await madeSmall(source));
-    } catch {
-      if (state.draftPictures.includes(item)) {
-        dropPicture(state, item);
-        state.pictureNote = "This picture cannot be opened here.";
-      }
-    }
-    redraw();
-  }
+  // The first draw takes over the form and drops an attribute that the box does not know, so it is set again here.
+  composer.hidden = !active;
 }
 
 function renderActivity(state) {
@@ -278,7 +244,11 @@ export function renderFooter() {
   // `resolved` holds only such questions: a snapshot without the question takes its ID out (core/stream.js).
   const answeredHere = !state.pending?.length && state.resolved?.size > 0;
   // The terminal can report a dialog independently of the permission cards.
-  const separateWait = state.status === "Respond to the dialog in the terminal."
+  const menuOpen = /^Claude has a (?:question|plan) open\./.test(state.status ?? "");
+  // From a menu on, also one that only an answer named, until a snapshot without one can send (mayTakeNext).
+  state.menuWait = menuOpen || Boolean(state.menuWait && (!state.canSend || state.answerPending));
+  const menuKind = state.status?.startsWith("Claude has a plan open.") ? "plan" : "question";
+  const separateWait = state.status === "Respond to the dialog in the terminal." || menuOpen
     || state.pendingCount > (state.pending?.length ?? 0) + (state.resolved?.size ?? 0);
   const inTerminal = state.connection === "connected" && (separateWait
     || (hasPermissionPrompt(state) && !answeredHere && !cardsCover(active, state)));
@@ -301,19 +271,30 @@ export function renderFooter() {
     // The word on one question must not hide another one that has no card. The error lines name the terminal themselves.
     const others = state.pending?.filter(item => String(item.id) !== decision?.id) ?? [];
     // Nor does any other line that stays, such as the word on a stop. Only "Stopping…" stands alone: its verdict comes.
+    // The line about a saved draft names the terminal too, but not the question.
     const anotherWaits = inTerminal && (decision
       ? !error && (separateWait || decision.passed || (others.length > 0 && !cardsCover(active, { pending: others })))
-      : text !== "Stopping…" && !text.includes("in the terminal"));
-    setNotice(anotherWaits ? `${text} Answer permission prompts in the terminal.` : text, error);
+      : text !== "Stopping…" && (text === PICTURE_ASIDE || !text.includes("in the terminal")));
+    const waitLine = menuOpen
+      ? `Claude has a ${menuKind} open. Your message goes when it is answered.`
+      : "Answer permission prompts in the terminal.";
+    setNotice(anotherWaits ? `${text} ${waitLine}` : text, error);
   } else if (inTerminal) {
     // A question of a terminal session with a Stop to offer: one Escape says no to it (docs/designs/stop-a-turn.md,
     // section 4). Stop never says yes. Approvals that wait for a decision (`pending`) keep the old line, and so does
     // a Stop that cannot be pressed: the box shows it only while its text is blank, and one press uses up its token.
     const token = state.controls?.stop;
-    setNotice(state.status === "A question is open in the terminal." && typeof token === "string"
-      && !message.value.trim() && !state.draftPictures?.length && state.stopPress?.token !== token
-      ?"Answer in the terminal, or press Stop: it says no and ends the turn."
-      : "Answer permission prompts in the terminal.");
+    const canStop = typeof token === "string" && state.stopPress?.token !== token;
+    if (menuOpen) {
+      setNotice(canStop
+        ? `Claude has a ${menuKind} open. Your message goes when it is answered. Stop says no and ends the turn.`
+        : `Claude has a ${menuKind} open. Your message goes when it is answered.`);
+    } else {
+      setNotice(state.status === "A question is open in the terminal." && canStop
+        && !message.value.trim() && !state.draftPictures?.length && !state.draftFile
+        ? "Answer in the terminal, or press Stop: it says no and ends the turn."
+        : "Answer permission prompts in the terminal.");
+    }
   } else {
     setNotice("");
   }
@@ -363,8 +344,9 @@ function sendMessage() {
     }
     return;
   }
-  addToOutbox(state, message.value, state.draftGeneration, state.draftPictures);
+  addToOutbox(state, message.value, state.draftGeneration, state.draftPictures, null, state.draftFile);
   state.draftPictures = [];
+  state.draftFile = null;
   state.pictureNote = "";
   state.feedback = null;
   state.draft = message.value = "";
@@ -385,7 +367,11 @@ function showOwnMessage(state) {
 
 // Some sessions take no message before the last one is confirmed. What the stream brings after
 // an open answer says so: a snapshot, or a heartbeat when nothing changed.
-const mayTakeNext = state => !state.answerPending && (state.canSend || state.delivery !== "pending");
+function mayTakeNext(state) {
+  if (state.answerPending || /^Claude has a (?:question|plan) open\./.test(state.status ?? "")) return false;
+  // After a menu a snapshot that cannot send says nothing of its end: the terminal is scrolled, slow or away.
+  return state.canSend || (!state.menuWait && state.delivery !== "pending");
+}
 
 // Sends the waiting messages one after the other, so that they keep their order. Nothing is ever sent again by itself.
 async function emptyOutbox(session, state) {
@@ -406,125 +392,62 @@ async function emptyOutbox(session, state) {
   }
 }
 
-// Longer than the server waits for an agent (transcript.py, codex_adapter.py).
-const SEND_ANSWER_MS = 15000;
-
 async function put(session, state, copy) {
-  if (copy.pictures?.length) return putPictures(session, state, copy);
+  function refusalText(sentence) {
+    if (sentence === "This provider accepts one line. Send multiple lines from the terminal.") {
+      return `${session.label} accepts one line. Send multiple lines from the terminal.`;
+    }
+    if (sentence === "Send provider commands from the terminal.") {
+      return `Send ${session.label} commands from the terminal.`;
+    }
+    return sentence;
+  }
+  if (copy.pictures?.length || copy.file) {
+    await putAttached(session, state, copy);
+    if (copy.delivery === "unsent") copy.line = refusalText(copy.line);
+    return;
+  }
   if (globalThis.navigator?.onLine === false) return settle(copy, "unsent");
   askFor(state, copy);
   try {
     const answer = await answered(request("/api/send", { session: session.id, text: copy.text, generation: copy.generation, id: copy.mark }), SEND_ANSWER_MS);
+    // A sign-out can have dropped this state. Its texts must not come back into the tab's storage (reconcileOutbox saves).
+    if (states.get(session.id) !== state) return;
     settle(copy, answer?.delivery === "confirmed" ? "delivered" : "sent", answer?.queued === true ? QUEUED : "");
     state.answerPending = answer?.delivery === "pending" && state.deliveryId !== copy.mark;
+    // A snapshot can have brought the message while the request ran, so the row goes now, as in putAttached: an entry
+    // that arrived during the request is matched after the answer, and not at the next snapshot.
+    reconcileOutbox(state);
   } catch (error) {
     // The server refuses a message before anything is typed. After every other failure nobody knows.
     const refused = error.status >= 400 && error.status < 500;
-    if (error.status === 422 && /[\n\t]/.test(copy.text) && backToBox(session, state, copy, error.message)) return;
-    settle(copy, refused ? "unsent" : "unsure", error.status === 422 ? `Not sent. ${error.message} Tap to try again` : "");
-    if (error.status === 401) {
-      const texts = state.outbox.filter(item => item.delivery !== "delivered").map(item => item.text);
-      state.outbox = [];
-      // Now: accessRequired drops this state, and emptyOutbox saves nothing of a dropped one.
-      saveOutbox(state);
-      accessRequired(undefined, [...state.recoveredDrafts, ...texts, state.draft].filter(Boolean));
+    const text = error.status === 422 ? refusalText(error.message) : "";
+    if (error.status === 422 && /^Claude has a (?:question|plan) open\./.test(text)) {
+      settle(copy, "sent", "", "queued");
+      // Only a snapshot changes the status. A menu that closed before the next one leaves no word of its end, so a
+      // status written here could hold the message for good. The next heartbeat lets it try again.
+      state.answerPending = state.menuWait = true;
+      return;
     }
-  }
-}
-
-// The server drops an upload that no message used after an hour. Before that a second try needs no new upload.
-const UPLOAD_KEPT_MS = 30 * 60 * 1000;
-
-// First the pictures, then the message that names them. Until its one request goes out the agent can have nothing. After
-// that the page only looks for the submission in the snapshots (reconcileOutbox) and never sends it again by itself.
-async function putPictures(session, state, copy) {
-  if (globalThis.navigator?.onLine === false) return settle(copy, "unsent", pictureLine());
-  try {
-    // The pictures of a message that is sent once more are at the server.
-    if (!copy.repeats) {
-      copy.stage = "uploading";
-      saveOutbox(state);
-      for (const picture of copy.pictures) {
-        if (states.get(session.id) !== state) return;
-        await upload(session, state, picture);
-      }
-    }
-  } catch (error) {
-    if ([409, 410].includes(error.status)) uploadAfresh(copy);
-    settle(copy, "unsent", picturesLost(copy) ? PICTURE_LOST : pictureLine());
+    if (error.status === 422 && /[\n\t]/.test(copy.text) && backToBox(session, state, copy, text)) return;
+    settle(copy, refused ? "unsent" : "unsure", text, refused ? "answered" : "asked");
     if (error.status === 401 && states.get(session.id) === state) signInEnded(state);
-    return;
   }
-  // The conversation or the sign-in can have ended during the upload, and the text is then with the recovered drafts.
-  if (states.get(session.id) !== state || ![...(state.outbox ?? []), ...(state.heldMessages?.copies ?? [])].includes(copy)) return;
-  askFor(state, copy);
-  try {
-    const answer = await answered(request("/api/send", {
-      session: session.id, text: copy.text, generation: copy.generation, submission: copy.mark,
-      pictures: copy.pictures.map(picture => picture.id), ...(copy.repeats ? { again: copy.repeats } : {}),
-    }), SEND_ANSWER_MS);
-    if (states.get(session.id) !== state) return;
-    const known = ["delivered", "unsent"].includes(answer?.state) ? answer.state : "unsure";
-    settle(copy, known, known === "unsent" ? pictureLine(answer) : "");
-    // The row goes when the conversation has the message, so these words stand under it.
-    if (answer?.aside === true && known !== "unsent") state.feedback = { text: PICTURE_ASIDE, error: false };
-  } catch (error) {
-    if (states.get(session.id) !== state) return;
-    pictureSendFailed(copy, error);
-    if (error.status === 401) return signInEnded(state);
-  }
-  // A snapshot can have brought the message, or its state, before this answer.
-  reconcileOutbox(state);
-}
-
-async function upload(session, state, picture) {
-  const fresh = picture.id && Date.now() - picture.at < UPLOAD_KEPT_MS;
-  // After a reload the page has no file. The server says whether it still has the upload.
-  if (fresh || !picture.file) return;
-  if (picture.id) Object.assign(picture, { clientId: newPictureId(), id: null });
-  const query = new URLSearchParams({ session: session.id, client_id: picture.clientId });
-  const record = await postPicture(`/api/picture?${query}`, picture.file);
-  if (states.get(session.id) !== state) return;
-  if (!/^[0-9a-f]{32}$/.test(record?.id ?? "")) throw new Error("The picture has no ID");
-  Object.assign(picture, { id: record.id, at: Date.now() });
-  saveOutbox(state);
-}
-
-// The server does not have these uploads for this message, so the next press sends the files again, when they are here.
-function uploadAfresh(copy) {
-  copy.repeats = null;
-  copy.pictures = copy.pictures.map(picture => ({ ...picture, clientId: newPictureId(), id: null, at: 0 }));
-}
-
-// A refusal comes before anything is typed. After every other failure nobody knows.
-function pictureSendFailed(copy, error) {
-  if (!(error.status >= 400 && error.status < 500)) return settle(copy, "unsure");
-  // The named submission is not uncertain there, or never arrived: the next press sends without naming it.
-  if (error.error === "not_unsure") copy.repeats = null;
-  if (!copy.repeats &&["picture_unavailable", "picture_gone"].includes(error.error)) uploadAfresh(copy);
-  const sentence = error.status === 422 && /\s/.test(error.error ?? "") ? `Not sent. ${error.error} Tap to try again` : pictureLine();
-  settle(copy, "unsent", picturesLost(copy) ? PICTURE_LOST : sentence);
-}
-
-function signInEnded(state) {
-  const texts = (state.outbox ?? []).filter(item => item.delivery !== "delivered").map(item => item.text);
-  state.outbox = [];
-  state.heldMessages = undefined;
-  saveOutbox(state);
-  accessRequired(undefined, [...state.recoveredDrafts, ...texts, state.draft].filter(Boolean));
 }
 
 // A text with a line break or a tab that the server refused with a sentence: nothing of it was typed, and the person
 // may want it as one line. It goes back into the box with that sentence, and its row goes.
-// A box that already holds a new draft keeps it, and the message then stays a row that was not sent.
+// A box that already holds a new draft, a waiting file or pictures keeps them, and the message then stays a row that
+// was not sent. The text keeps the generation it was sent with: a session that changed since asks the person again.
 function backToBox(session, state, copy, sentence) {
   const shown = active?.id === session.id;
   if ((shown ? message.value : state.draft ?? "").trim()) return false;
+  if (state.draftFile || state.draftPictures?.length) return false;
   state.outbox = state.outbox.filter(item => item !== copy);
+  state.draftGeneration = copy.generation ?? state.generation ?? state.lastGeneration;
   state.draft = copy.text;
-  state.draftGeneration = state.generation ?? state.lastGeneration;
   if (shown) message.value = copy.text;
-  state.feedback = { text: sentence, error: true };
+  state.feedback = sentence ? { text: sentence, error: true } : null;
   return true;
 }
 
@@ -537,38 +460,39 @@ function takeUnreadBack(state) {
   state.unreadBack = [];
   const text = back.some(copy => copy.text.trim());
   const files = back.some(copy => copy.pictures?.length);
+  const file = back.some(copy => copy.file);
   message.value = state.draft ?? "";
-  state.feedback = { text: text ? `${UNREAD_BACK}${files ? ` ${UNREAD_FILES_GONE}` : ""}` : UNREAD_PICTURES,
-    error: false };
+  state.feedback = { text: !text ? UNREAD_PICTURES
+    : [UNREAD_BACK, files && UNREAD_FILES_GONE, file && UNREAD_FILE].filter(Boolean).join(" "), error: false };
   message.focus({ preventScroll: true });
 }
 
-function sendAgain(state, copy) {
-  if (copy.pictures?.length && picturesLost(copy)) return bringTextBack(state, copy);
-  // The draft in the box plays no part, so the reason is asked for the text of the message, or for its pictures alone.
-  const reason = sendBlockReason(active, { ...state, draftGeneration: state.generation, draftPictures: [] },
-    copy.text.trim() ? copy.text : "Pictures") || (copy.pictures?.length && !state.pictures ? "This session takes no pictures now." : "");
-  const status = state.submissions?.find(row => row?.id === copy.mark);
-  if (reason) setNotice(reason, true);
-  else if (copy.repeats && copy.delivery === "unsure" && status && status.picture_ids?.length !== copy.pictures.length) {
-    setNotice("Waiting for the state of this submission.", false);
-  } else if (pressedAgain(copy)) {
+function sendAgain(state, copy, action = "send") {
+  if (states.get(active?.id) !== state || !state.outbox?.includes(copy)
+    || !["unsent", "unsure"].includes(copy.delivery) || copy.line === NOT_REPEATED) return;
+  if (action === "edit") {
+    const lost = picturesLost(copy) ? `The ${copy.file ? "file" : "picture"} is lost.${copy.text.trim() ? " Add it again." : ""}` : "";
+    if (message.value || !backToBox(active, state, copy, lost)) return "Send or clear your draft first.";
+  } else if (action === "remove") {
+    state.outbox = state.outbox.filter(item => item !== copy);
+  } else {
+    if (picturesLost(copy)) return copy.line;
+    const reason = sendBlockReason(active, { ...state, draftGeneration: state.generation, draftPictures: [],
+      draftFile: null, fileRefusal: null }, copy.text.trim() ? copy.text : "Pictures")
+      || (copy.pictures?.length && !state.pictures ? "This session takes no pictures now." : "")
+      || (copy.file && !state.files ? "This session takes no files now." : "");
+    if (reason) return reason;
+    const status = state.submissions?.find(row => row?.id === copy.mark);
+    if (copy.repeats && copy.delivery === "unsure" && status && (status.picture_ids ?? status.file_ids)?.length !== attached(copy).length) {
+      return "Waiting for the state of this submission.";
+    }
     sendOnceMore(state, copy, state.generation);
     showOwnMessage(state);
     return void emptyOutbox(active, state);
   }
-  renderEvents(state);
-}
-
-// Neither the page nor the server has the pictures of this message, so only its text can go on.
-function bringTextBack(state, copy) {
-  if (!backToBox(active, state, copy, copy.text.trim() ? "The picture is lost. Add it again." : "The picture is lost.")) {
-    return setNotice("Send or clear the text in the box first. Then this one comes back to it.", true);
-  }
   saveOutbox(state);
   renderEvents(state);
   renderFooter();
-  message.focus({ preventScroll: true });
 }
 
 // After each edit of the field: typing, a paste, or the dictation of the keyboard.
@@ -577,7 +501,7 @@ function editDraft() {
   const state = states.get(active.id);
   if (!state.draft?.trim() || !message.value) {
     // Pictures that wait are a draft already, and it belongs to the conversation they were added in.
-    if (!state.draftPictures?.length) state.draftGeneration = message.value ? (state.generation ?? state.lastGeneration) : null;
+    if (!state.draftPictures?.length && !state.draftFile) state.draftGeneration = message.value ? (state.generation ?? state.lastGeneration) : null;
     state.feedback = null;
   }
   state.pictureNote = "";
@@ -588,15 +512,16 @@ function editDraft() {
 function refuseLine() {
   if (!active) return;
   const state = states.get(active.id);
-  state.feedback = { text: "This provider accepts one line. Send multiple lines from the terminal.", error: true };
+  state.feedback = { text: `${active.label} accepts one line. Send multiple lines from the terminal.`, error: true };
   renderFooter();
 }
 
-// The box needs no start here: index.html holds it locked and empty, and the first syncComposer draws over it.
+// The box needs no start here: index.html holds it locked and empty, followSessions above hides it while no agent is
+// open, and the first syncComposer draws over it.
 export function initComposer() {
   const chosen = () => active && states.get(active.id);
   if (composer) followPictures(composer, {
-    wants: () => Boolean(chosen()) && takesPictures(active, chosen()), take: files => void addPictures(chosen(), files),
+    wants: () => Boolean(chosen()) && offersAdd(active, chosen()), take: files => addChosen(active, chosen(), files),
   });
   element("clear-recovered-drafts").addEventListener("click", () => {
     if (!active) {

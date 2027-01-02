@@ -9,7 +9,7 @@ from pathlib import Path
 
 from parlor_room.codex_adapter import CodexAdapter
 from parlor_room.masking import MASKED
-from parlor_room.transcript import Receipt, TranscriptAdapter, display, display_gemini
+from parlor_room.transcript import MAX_TEXT, Receipt, TranscriptAdapter, display, display_gemini
 
 
 def codex_text(body, person=False):
@@ -286,9 +286,16 @@ class TranscriptDisplayTests(unittest.TestCase):
             self.assertEqual(moved["status"], "Session moved. Ask the administrator to reconnect it.")
             self.assertFalse(moved["send"])
 
-    def test_claude_tool_steps_mask_token_shapes_and_keep_messages(self):
+    def test_claude_tool_steps_and_shell_notices_mask_token_shapes_and_keep_messages(self):
         now = datetime.now(timezone.utc)
         value = ("gh" + "p_") + "x" * 40
+        notices = [
+            ("command", f"<bash-input>echo {value}</bash-input>"),
+            ("output", f"<bash-stdout>name={value}\nnext line</bash-stdout><bash-stderr></bash-stderr>"),
+            ("error output", f"<bash-stderr>failed: {value}</bash-stderr>"),
+            ("text block", [{"type": "text", "text": f"<bash-stdout>{value}</bash-stdout>"}]),
+            ("value across the cut of a long output", f"<bash-stdout>{'.' * (MAX_TEXT - 30)}{value}</bash-stdout>"),
+        ]
         records = [
             ("user", f"Person wrote {value}"),
             ("assistant", [
@@ -302,6 +309,7 @@ class TranscriptDisplayTests(unittest.TestCase):
                 {"type": "tool_result", "tool_use_id": "call-bash", "is_error": False,
                  "content": [{"type": "text", "text": f"returned {value}"}]},
             ]),
+            *(("user", content) for _, content in notices),
         ]
         payload = "".join(json.dumps({"type": role, "timestamp": now.isoformat(),
                                       "message": {"role": role, "content": content}}) + "\n"
@@ -321,6 +329,12 @@ class TranscriptDisplayTests(unittest.TestCase):
         self.assertIn(f"\\n{MASKED}\\n", by_kind[3][3])
         self.assertNotIn(value, by_kind[3][3])
         self.assertEqual(by_kind[4], ("tool", "system", "Tool result", f"returned {MASKED}"))
+        self.assertEqual(len(by_kind), 5 + len(notices))
+        for (name, _), (kind, role, _, shown) in zip(notices, by_kind[5:]):
+            with self.subTest(notice=name):
+                self.assertEqual((kind, role), ("notice", "system"))
+                self.assertIn(MASKED, shown)
+                self.assertNotIn(value[:10], shown)
 
 
 if __name__ == "__main__":

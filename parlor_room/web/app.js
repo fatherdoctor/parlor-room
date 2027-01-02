@@ -9,11 +9,12 @@ import { initConnection } from "./core/stream.js";
 import { startLooks } from "./looks.js";
 import { setSessionStatus } from "./messages/ui-messages.js";
 import { modules } from "./modules.js";
-import { accessRequired, loadSessions, refreshSessionSummaries } from "./sessions/ui-sessions.js";
+import { accessRequired, endSession, loadSessions, refreshSessionSummaries } from "./sessions/ui-sessions.js";
 import { mountView } from "./shell/index.js";
 
 // True once `loadMe` let the page start.
 let personAnswered = false;
+let sessionsLoaded = false;
 
 // A link works once, and a program that looks at links for a person must not use it up. So only the press goes on. The server
 // tells nobody the name of its site before the sign-in, so the question has the name of the page.
@@ -48,9 +49,10 @@ async function start() {
       await request("/api/enroll", { key });
       signedIn();
     } catch (error) {
-      // The server gives one answer for a used, an expired and a replaced link, so the words name all three.
+      // The server gives one answer for a used, an expired and a replaced link: the sign-in screen says what to do
+      // there. An address that the site refuses, and no answer at all, have words of their own.
+      if (error.status === 401) return accessRequired("link-over");
       return accessRequired({
-        401: "This sign-in link does not work any more. Each link works once, on one device, for 10 minutes, and a newer link replaces it. For a new one, run parlor-room key in a terminal on the computer of Parlor Room.",
         403: "Parlor Room does not accept this address. Open the link exactly as it was printed.",
       }[error.status] ?? "Parlor Room did not answer. Open the link again.");
     }
@@ -58,15 +60,29 @@ async function start() {
   return enter();
 }
 
+function retryStart() {
+  setTimeout(() => {
+    if (identityEnded()) return;
+    if (document.hidden) retryStart();
+    else void enter();
+  }, 3000);
+}
+
 async function enter() {
   try {
     // Who is there comes first. Nothing of a conversation is asked for before the answer.
-    await loadMe();
-    watchMe(() => accessRequired(undefined, []));
-    personAnswered = true;
-    showPasskeyNote();
+    if (!personAnswered) {
+      await loadMe();
+      watchMe(endSession);
+      personAnswered = true;
+      showPasskeyNote();
+    }
     const answer = await request("/api/sessions");
-    if (!identityEnded()) loadSessions(answer);
+    if (!identityEnded()) {
+      setNotice("");
+      loadSessions(answer);
+      sessionsLoaded = true;
+    }
   } catch (error) {
     if (identityEnded()) return undefined;
     if (error.status === 401) {
@@ -76,26 +92,27 @@ async function enter() {
       return enter();
     }
     setSessionStatus("offline", "Parlor Room unavailable");
-    setNotice("Could not load sessions. Refresh to try again.", true);
+    setNotice("Could not load sessions. Trying again shortly.", true);
+    retryStart();
   }
   return undefined;
 }
 
-// A module below that ends the session comes through here. The empty list of drafts is how the sign-out of
-// settings/dialogs.js calls it: nothing is offered for recovery, and the other tabs must end too. A refused stream with no
-// draft calls it so as well, and is as final for them, because all tabs have one cookie.
+// A module whose request was refused calls `accessRequired`, which sessions/ui-sessions.js answers: the sign-in screen offers
+// the unsent texts, and the storage and the other tabs stay.
 answerUpcalls({
   // sessions/ui-sessions.js calls this after its words. Before the start the page has its own way to the sign-in.
   signInAgain() {
     if (personAnswered) signInAgain();
   },
-  accessRequired(text, drafts) {
-    if (drafts?.length === 0) signedOut();
-    return accessRequired(text, drafts);
+  // The sign-out of settings/dialogs.js. The storage of this tab is cleared, and the other tabs end too.
+  endSession() {
+    signedOut();
+    endSession();
   },
-  // A page that comes into view and the button "Chats" ask for the list, also while nobody is known yet.
+  // Until the first list loads, startup owns the request even when the page comes into view.
   async refreshSessionSummaries() {
-    if (personAnswered && !identityEnded()) await refreshSessionSummaries();
+    if (sessionsLoaded && !identityEnded()) await refreshSessionSummaries();
   },
 });
 

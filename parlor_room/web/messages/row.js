@@ -1,8 +1,9 @@
 // One message as a Preact component. A session and a room draw their messages with it (docs/architecture.md, section 5.4).
 import { renderMarkdown } from "../lib/markdown.js";
-import { PictureCanvas, showLarge } from "../lib/pictures.js";
+import { PictureCanvas, fileFacts, isTextKind, showLarge } from "../lib/pictures.js";
 import { html, render, useLayoutEffect, useRef, useState } from "../vendor/preact-htm.js";
 import { Bubble, Stamp } from "./bubble.js";
+import { openNotSentMenu } from "./not-sent.js";
 import { Receipt, isMarked, keepFocus, onPress } from "./receipt.js";
 import { elapsedLabel, rowClock, rowDate } from "./transcript-view.js";
 import { copyReply } from "./ui-actions.js";
@@ -54,7 +55,7 @@ function PicturePlace({ picture, session, alt }) {
   const src = !file && known ? `/api/picture?${new URLSearchParams({ session, id: picture.id })}` : null;
   const missing = failed || (!file && !src);
   const press = button => {
-    if (!missing) return showLarge({ opener: button, src, file, alt, width, height, title: "Picture", missing: NO_PICTURE });
+    if (!missing) return showLarge({ opener: button, src, file, alt, width, height, missing: NO_PICTURE });
     setFailed(false);
     setAttempt(attempt + 1);
   };
@@ -78,9 +79,36 @@ function Pictures({ pictures, session, from }) {
   </div>`;
 }
 
-// `item` has the keys of an Event of snapshot.py: `id`, `kind`, `role`, `text`, `timestamp` and `pictures`, and then the
+// The folds that the reader opened, by the ID of the file: the message of the transcript that takes the place of a sent one
+// is another row, and it stays open.
+const openFiles = new Set();
+
+// The file of a message: its name and size, and for a text the start of its content behind a fold. Everything of it is
+// text, and nothing of it is a link: no route gives a file back.
+function FileBox({ file }) {
+  const about = file.removed === true ? "File removed" : file.unknown === true ? "Not known here" : null;
+  const head = html`<b class="file-name">${file.name}</b> <span class="file-facts">${about ?? fileFacts(file)}</span>`;
+  if (about || !isTextKind(file.kind)) return html`<div class="file-box file-head">${head}</div>`;
+  // Called at the press too: the browser says "toggle" in a later task, and the row can be built anew before that.
+  const keep = open => {
+    // Read at the press: an upload gives the file of a sent message its ID later.
+    for (const key of [file.id, file.clientId]) {
+      if (key) openFiles[open ? "add" : "delete"](key);
+    }
+  };
+  return html`
+    <details class="file-box" data-file=${file.id ?? file.clientId} open=${openFiles.has(file.id) || openFiles.has(file.clientId)}
+      onToggle=${({ currentTarget }) => keep(currentTarget.open)}>
+      <summary class="file-head" onClick=${({ currentTarget }) => keep(!currentTarget.parentElement.open)}>${head}</summary>
+      <pre tabindex="0" aria-label="Content of the file">${file.preview}</pre>
+      ${file.cut ? html`<p>The rest is not shown. The agent has the whole file.</p>` : null}
+    </details>
+  `;
+}
+
+// `item` has the keys of an Event of snapshot.py: `id`, `kind`, `role`, `text`, `timestamp`, `file` and `pictures`, and then the
 // `session` of its pictures. The text of a `picture` is its caption, and never markup. A message that the user
-// sent in this page also has `delivery` (ui-outbox.js), and `line` and `again` when it did not arrive.
+// sent in this page can have `delivery` and a status `line` (ui-outbox.js). Failed sends can also have options.
 export function MessageRow({ item }) {
   const text = typeof item.text === "string" ? item.text : "";
   const role = item.role === "user" ? "user" : "assistant";
@@ -91,7 +119,21 @@ export function MessageRow({ item }) {
   const duration = role === "assistant" && Number.isFinite(item.duration_seconds)
     && item.duration_seconds >= 0 && item.duration_seconds <= Number.MAX_SAFE_INTEGER
     ? elapsedLabel(Math.floor(item.duration_seconds)) : null;
-  const after = marked && html`<${Receipt} delivery=${delivery} line=${item.line} again=${item.again} />`;
+  const title = delivery === "unsure" ? "Not sure it arrived" : "Not sent";
+  function openOptions(opener) {
+    const reason = delivery === "unsure" ? "Look before you send it again." : item.line;
+    const entries = [
+      ...(item.canResend === false ? [] : [{ words: "Send again", act: () => item.again("send") }]),
+      { words: "Edit", act: () => item.again("edit"),
+        then: () => document.getElementById("message")?.focus({ preventScroll: true }) },
+      { words: "Remove", act: () => item.again("remove") },
+    ];
+    openNotSentMenu(opener, reason, entries, title);
+  }
+  const options = item.line && item.again ? openOptions : undefined;
+  const line = options ? `${title}.` : item.line;
+  const after = marked && html`<${Receipt} delivery=${delivery} line=${line} again=${options}
+    more=${options ? "Check options" : undefined} />`;
   return html`
     <${Bubble} id=${item.id != null ? String(item.id) : undefined} 
       role=${role === "user" ? "operator" : "agent"} name=${`${role}${sent ? " sent" : ""}`} after=${after}
@@ -101,6 +143,7 @@ export function MessageRow({ item }) {
         from=${role === "user" ? "you" : "the agent"} />` : null}
       ${item.kind === "picture" ? html`<div class="copy">${text}</div>`
         : html`<${Markdown} text=${text} codeBars=${role === "assistant"} />`}
+      ${item.file ? html`<${FileBox} file=${item.file} />` : null}
     </${Bubble}>
   `;
 }

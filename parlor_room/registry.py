@@ -6,7 +6,7 @@ to write a small registration file there, and the room adds that session on its 
 A grant is the whole of what an owner can ask for: the providers, the path roots, the session count and whether
 sends may be on. A registration never names a UID or a raw provider socket; the room fills the owner UID from the
 grant, so a file cannot borrow another account's gate or app-server. With sends on, the owner of the account may turn
-the answers to permission requests on (`approvals`) for a Claude Code session of its own, and only the page's operator
+the answers to permission requests on (`approvals`) for a Claude Code or Gemini session of its own, and only the page's operator
 or owner answers.
 """
 
@@ -22,7 +22,9 @@ import time
 from pathlib import Path
 
 from .audit import audit
-from .site_config import (MAX_NAME, RESERVED_HANDLES, ROOM_HANDLE, TOKEN_SHA256, RoomMember, chosen_handle, handle_from,
+from .registry_parts import (MAX_FILE, absolute, check_handle, default_id, family_name, folder_tag, owned_by,
+                             read_file, safe_folder, suggestion, unique_label)
+from .site_config import (MAX_NAME, RESERVED_HANDLES, ROOM_HANDLE, TOKEN_SHA256, RoomMember, chosen_handle,
                           session_id)
 from .transcript import TRANSCRIPT_FORMATS, new_place, process_start
 
@@ -43,7 +45,6 @@ FILE_KEYS = {"id", "label", "provider", "transcript", "owner_process", "input_so
 # The owner's own files, made once by the first `link --room` of an account.
 FILE_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}\.json")
 LINK_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
-MAX_FILE = 16 * 1024
 MAX_SESSIONS = 16
 MAX_FILES = 64
 SCAN_SECONDS = 1
@@ -80,12 +81,6 @@ class Grant:
         return any(os.path.commonpath([real, root]) == root for root in roots)
 
 
-def absolute(value, what):
-    if not isinstance(value, str) or not value.startswith("/") or "\x00" in value or len(value) > 4096:
-        raise ValueError(f"{what} must be an absolute path")
-    return value
-
-
 def parse_grants(raw):
     if raw is None:
         return ()
@@ -95,15 +90,6 @@ def parse_grants(raw):
     if len({os.path.realpath(grant.dir) for grant in grants}) != len(grants):
         raise ValueError("Each grant needs its own registration folder")
     return grants
-
-
-def owned_by(path, uid, kind, *, follow_symlinks=True):
-    """The path's target is of the given kind and belongs to the grant's owner."""
-    try:
-        info = os.stat(path) if follow_symlinks else os.lstat(path)
-    except OSError:
-        return False
-    return info.st_uid == uid and kind(info.st_mode)
 
 
 def process_owner(pid):
@@ -136,11 +122,6 @@ def room_fields(grant, row):
     if os.path.lexists(path) and not owned_by(path, grant.uid, stat.S_ISSOCK):
         raise ValueError("The wake socket must be a socket of the owner")
     return {**named, "token_sha256": digest, "wake_socket": os.path.realpath(path)}
-
-
-def check_handle(handle):
-    if not isinstance(handle, str) or not ROOM_HANDLE.fullmatch(handle) or handle in RESERVED_HANDLES:
-        raise ValueError("A handle is 2 to 24 characters of a-z, 0-9 and -, and not a reserved word")
 
 
 def asked(row):
@@ -192,8 +173,8 @@ def verify(grant, row, check_process=True, away=False):
     approvals = row.get("approvals", False)
     if type(approvals) is not bool:
         raise ValueError("The approvals word of a registration is true or false")
-    if approvals and not (send and provider == "claude"):
-        raise ValueError("Answers to permission requests need a Claude Code session with sends on")
+    if approvals and not (send and provider in ("claude", "gemini")):
+        raise ValueError("Answers to permission requests need a Claude Code or Gemini session with sends on")
     # A missing label stays None here; the registry names the row from its family when it adds it.
     session = {"id": identifier, "label": label, "provider": provider, "send": send, **room_fields(grant, row), **asked(row)}
     if approvals:
@@ -242,50 +223,6 @@ def checked_socket(grant, path, away=False):
     if not grant.inside(path) or not (gone or owned_by(path, grant.uid, stat.S_ISSOCK)):
         raise ValueError("The socket must be a live socket of the owner inside a grant root")
     return os.path.realpath(path)
-
-
-def unique_label(wanted, used):
-    """The wanted label, numbered from 2 when another row already shows it ("Claude", "Claude 2")."""
-    label, number = wanted, 1
-    while label.casefold() in used:
-        number += 1
-        suffix = f" {number}"
-        label = wanted[:MAX_NAME - len(suffix)].rstrip() + suffix
-    used.add(label.casefold())
-    return label
-
-
-def family_name(provider):
-    return provider.capitalize()
-
-
-def safe_folder(grant):
-    """The folder is a real directory that only its owner or root can change."""
-    try:
-        info = os.lstat(grant.dir)
-    except OSError:
-        return False
-    return (stat.S_ISDIR(info.st_mode) and info.st_uid in (0, grant.uid)
-            and not info.st_mode & (stat.S_IWGRP | stat.S_IWOTH))
-
-
-def read_file(grant, path):
-    """Read one registration without following a link; return its bytes, or None when it is not a file of the owner or
-    cannot be read. The descriptor is closed on every way out."""
-    try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        try:
-            # Checked before `fdopen`, which raises for a folder and then leaves the descriptor open.
-            info = os.fstat(descriptor)
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid != grant.uid
-                    or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH) or info.st_size > MAX_FILE):
-                return None
-            with os.fdopen(descriptor, "rb", closefd=False) as source:
-                return source.read(MAX_FILE + 1)
-        finally:
-            os.close(descriptor)
-    except OSError:
-        return None
 
 
 class Registry:
@@ -517,39 +454,16 @@ class Registry:
             audit("register_agent", result)
 
 
-def folder_tag(folder):
-    """A short stable tag of the grant folder. Each grant has its own folder, so the tag keeps default IDs of
-    different grants apart; the owner command can see only its own folder, never the others or the configuration."""
-    return hashlib.sha256(os.path.realpath(folder).encode()).hexdigest()[:8]
-
-
-def default_id(folder, provider):
-    """The next free `<provider>-<folder tag>-<n>` in this folder."""
-    stem = f"{provider}-{folder_tag(folder)}"
-    number = 1
-    while (Path(folder) / f"{stem}-{number}.json").exists():
-        number += 1
-    return f"{stem}-{number}"
-
-
 def at_terminal():
     """A person can read a question of this command and answer it."""
     return bool(sys.stdin and sys.stdout and sys.stdin.isatty() and sys.stdout.isatty())
 
 
-def suggestion(*names):
-    """The first of these names that gives a handle, as that handle, or None."""
-    for name in names:
-        try:
-            return chosen_handle(handle_from(name or ""))
-        except ValueError:
-            continue
-    return None
-
-
 def ask_handle(label, identifier):
-    """The handle that the person at the terminal says yes to, or None. The label can come from the agent, so nothing is
-    taken from it without that yes: Enter, the end of the input and a script all mean no."""
+    """The handle that the person at the terminal says yes to, or None: the @ name that the screen name folds to
+    (`default_handle`), else the one that the ID folds to. The name can come from the agent, so nothing is taken from it
+    without that yes: Enter, the end of the input and a script all mean no. A name that the person types is taken as it
+    is, with its "-" too."""
     if not at_terminal():
         return None
     suggested = suggestion(label, identifier)

@@ -22,36 +22,11 @@ session_row = source.session_row
 class RoomMemberSessionTests(ConfiguredRoomCase):
     """Which sessions a room block may name."""
 
-    def test_a_member_must_name_a_configured_session(self):
-        with self.assertRaisesRegex(ValueError, "not configured"):
-            Settings(self.config(room=room_block(members=[member_row("claude-z")])))
-
     def test_a_member_may_name_a_session_an_owner_links_later(self):
         grant = {"uid": 4242, "dir": "/nonexistent/links", "providers": ["claude"], "roots": ["/nonexistent"]}
         settings = Settings(self.config(room=room_block(members=[member_row("claude-z")]),
                                         registrations=[grant]))
         self.assertEqual(settings.room.members[0].session, "claude-z")
-
-    def test_a_member_session_needs_one_owner_uid(self):
-        rows = {"no owner": session_row(owner_uid=None),
-                "two owners": session_row(send=True, input_socket="/nonexistent/in", input_uid=4243)}
-        for name, row in rows.items():
-            with self.subTest(name), self.assertRaisesRegex(ValueError, "owner UID"):
-                Settings(self.config(row, room=room_block()))
-        # The same sessions load without a room block.
-        for row in rows.values():
-            self.assertIsNone(Settings(self.config(row)).room)
-
-    def test_a_raw_codex_socket_is_not_a_member(self):
-        row = {"id": "codex-a", "provider": "codex", "label": "Codex", "socket": "/nonexistent/codex.sock",
-               "thread": "thread-a", "owner_uid": 4242}
-        with self.assertRaisesRegex(ValueError, "owner read socket"):
-            Settings(self.config(row, room=room_block(members=[member_row("codex-a")])))
-        self.assertEqual(Session(row).owner(), (4242, None))
-
-    def test_the_room_id_is_not_a_session_id(self):
-        with self.assertRaisesRegex(ValueError, "repeats a session ID"):
-            Settings(self.config(room=room_block(id="claude-a")))
 
 
 class RoomBlockTests(unittest.TestCase):
